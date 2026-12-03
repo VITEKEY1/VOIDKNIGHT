@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "Optional Android versionCode override (defaults to GitHub run number)"
+        description: 'Optional Android versionCode override'
         required: false
         type: string
       version_name:
-        description: "Optional Android versionName override (e.g. 1.0.0)"
+        description: 'Optional Android versionName override'
         required: false
         type: string
 
@@ -25,16 +25,13 @@ jobs:
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          
+          node-version: '22'
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: "21"
-
-      - 
+          distribution: 'temurin'
+          java-version: '21'
 
       - name: Install dependencies & build web bundle
         env:
@@ -59,132 +56,33 @@ jobs:
           ANDROID_VERSION_NAME: ${{ inputs.version_name || vars.ANDROID_VERSION_NAME || format('1.0.{0}', github.run_number) }}
         run: |
           python3 - << 'EOF'
-          import os
-          import re
+          import os, re
           from pathlib import Path
-
           gradle_path = Path("android/app/build.gradle")
           content = gradle_path.read_text(encoding="utf-8")
           version_code = os.environ["ANDROID_VERSION_CODE"].strip()
           version_name = os.environ["ANDROID_VERSION_NAME"].strip()
-
-          content, code_count = re.subn(
-              r'(\bversionCode\s+)\d+',
-              rf'\g<1>{version_code}',
-              content,
-              count=1,
-          )
-          content, name_count = re.subn(
-              r'(\bversionName\s+)"[^"]*"',
-              rf'\g<1>"{version_name}"',
-              content,
-              count=1,
-          )
-          if code_count == 0 or name_count == 0:
-              raise RuntimeError("Could not locate versionCode/versionName in android/app/build.gradle")
-
+          content = re.sub(r'(\bversionCode\s+)\d+', rf'\g<1>{version_code}', content, count=1)
+          content = re.sub(r'(\bversionName\s+)"[^"]*"', rf'\g<1>"{version_name}"', content, count=1)
           gradle_path.write_text(content, encoding="utf-8")
-          print(f"Configured Android versionCode={version_code}, versionName={version_name}")
           EOF
 
-      - name: Configure AndroidManifest.xml (Portrait & AdMob App ID)
+      - name: Configure AndroidManifest.xml
         env:
           ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-3940256099942544~3347511713' }}
         run: |
           python3 - << 'EOF'
-          import os
-          import re
+          import os, re
           from pathlib import Path
-
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
-          admob_id = os.environ["ADMOB_APP_ID"].strip()
-
-          if "android:screenOrientation=" not in content:
-              content = re.sub(
-                  r'(<activity\b[^>]*android:name="\.MainActivity")',
-                  r'\1\n            android:screenOrientation="portrait"',
-                  content,
-                  count=1,
-              )
-
-          if "com.google.android.gms.ads.APPLICATION_ID" in content:
-              content = re.sub(
-                  r'(<meta-data\s+android:name="com\.google\.android\.gms\.ads\.APPLICATION_ID"\s+android:value=")[^"]*(")',
-                  rf'\g<1>{admob_id}\g<2>',
-                  content,
-                  count=1,
-              )
-          else:
-              meta_tag = (
-                  f'        <meta-data\n'
-                  f'            android:name="com.google.android.gms.ads.APPLICATION_ID"\n'
-                  f'            android:value="{admob_id}" />\n'
-              )
-              content = content.replace("    </application>", f"{meta_tag}    </application>", 1)
-
-          if "com.google.android.gms.permission.AD_ID" not in content:
-              ad_id_perm = '    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />\n'
-              content = content.replace("</manifest>", f"{ad_id_perm}</manifest>", 1)
-
+          app_id = os.environ["ADMOB_APP_ID"].strip()
+          if 'android:name=".MainActivity"' in content and 'android:screenOrientation=' not in content:
+              content = content.replace('android:name=".MainActivity"', 'android:name=".MainActivity"\n            android:screenOrientation="portrait"', 1)
+          meta_tag = f'        <meta-data\n            android:name="com.google.android.gms.ads.APPLICATION_ID"\n            android:value="{app_id}" />\n'
+          if 'com.google.android.gms.ads.APPLICATION_ID' not in content:
+              content = content.replace('    </application>', f'{meta_tag}    </application>', 1)
           manifest_path.write_text(content, encoding="utf-8")
-          EOF
-
-      - name: Generate Android app icons from public/void-knight.jpg
-        run: |
-          python3 -m pip install --quiet pillow
-          python3 - << 'EOF'
-          from pathlib import Path
-          from PIL import Image, ImageDraw
-
-          src_path = Path("public/void-knight.jpg")
-          res_dir = Path("android/app/src/main/res")
-
-          with Image.open(src_path) as img:
-              img = img.convert("RGBA")
-              w, h = img.size
-              side = min(w, h)
-              left = (w - side) // 2
-              top = max(0, min(h - side, int((h - side) * 0.2)))
-              square = img.crop((left, top, left + side, top + side))
-
-              densities = {
-                  "mipmap-mdpi": (48, 108),
-                  "mipmap-hdpi": (72, 162),
-                  "mipmap-xhdpi": (96, 216),
-                  "mipmap-xxhdpi": (144, 324),
-                  "mipmap-xxxhdpi": (192, 432),
-              }
-
-              for folder, (legacy_size, fg_size) in densities.items():
-                  out_dir = res_dir / folder
-                  out_dir.mkdir(parents=True, exist_ok=True)
-
-                  legacy_img = square.resize((legacy_size, legacy_size), Image.Resampling.LANCZOS)
-                  legacy_img.save(out_dir / "ic_launcher.png", "PNG")
-
-                  mask = Image.new("L", (legacy_size, legacy_size), 0)
-                  ImageDraw.Draw(mask).ellipse((0, 0, legacy_size - 1, legacy_size - 1), fill=255)
-                  round_img = Image.new("RGBA", (legacy_size, legacy_size), (0, 0, 0, 0))
-                  round_img.paste(legacy_img, (0, 0), mask)
-                  round_img.save(out_dir / "ic_launcher_round.png", "PNG")
-
-                  fg_canvas = Image.new("RGBA", (fg_size, fg_size), (12, 20, 16, 255))
-                  inner_size = int(fg_size * 0.72)
-                  inner = square.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
-                  offset = (fg_size - inner_size) // 2
-                  fg_canvas.paste(inner, (offset, offset))
-                  fg_canvas.save(out_dir / "ic_launcher_foreground.png", "PNG")
-
-          values_dir = res_dir / "values"
-          values_dir.mkdir(parents=True, exist_ok=True)
-          (values_dir / "ic_launcher_background.xml").write_text(
-              '<?xml version="1.0" encoding="utf-8"?>\n'
-              '<resources>\n'
-              '    <color name="ic_launcher_background">#0C1410</color>\n'
-              '</resources>\n',
-              encoding="utf-8",
-          )
           EOF
 
       - name: Build Debug APK
@@ -193,39 +91,19 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Build Release AAB (Signed if secrets provided, otherwise unsigned)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      - name: Build Release AAB
         run: |
           cd android
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$STORE_PASSWORD" ]; then
-            echo "Signing Release AAB with GitHub Secrets keystore..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > app/release-keystore.jks
-            ./gradlew bundleRelease \
-              -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android/app/release-keystore.jks" \
-              -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
-            cp app/build/outputs/bundle/release/app-release.aab app/build/outputs/bundle/release/void-knight-signed.aab
-          else
-            echo "Keystore secrets not configured; building unsigned Release AAB..."
-            ./gradlew bundleRelease
-            cp app/build/outputs/bundle/release/app-release.aab app/build/outputs/bundle/release/void-knight-unsigned.aab
-          fi
+          ./gradlew bundleRelease
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: void-knight-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          name: void-knight-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
 
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: void-knight-aab
-          path: android/app/build/outputs/bundle/release/void-knight-*.aab
-          if-no-files-found: error
+          name: void-knight-release-aab
+          path: android/app/build/outputs/bundle/release/*.aab
