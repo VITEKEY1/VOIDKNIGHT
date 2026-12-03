@@ -115,10 +115,67 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Build Release AAB
+      - name: Configure Release Signing & Build Release AAB
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
-          cd android
-          ./gradlew bundleRelease
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$STORE_PASSWORD" ]; then
+            python3 - << 'EOF'
+          import base64, os, re
+          from pathlib import Path
+
+          raw_b64 = "".join(os.environ["KEYSTORE_BASE64"].split())
+          keystore_path = Path("android/app/upload-keystore.jks")
+          keystore_path.write_bytes(base64.b64decode(raw_b64))
+
+          gradle_path = Path("android/app/build.gradle")
+          content = gradle_path.read_text(encoding="utf-8")
+
+          if "signingConfigs {" not in content:
+              signing_block = """    signingConfigs {
+                  release {
+                      storeFile file("upload-keystore.jks")
+                      storePassword System.getenv("STORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+          """
+              updated, count = re.subn(
+                  r'([ \t]*buildTypes\s*\{[ \t]*\r?\n[ \t]*release\s*\{)',
+                  f"\n{signing_block}\\1\n            signingConfig signingConfigs.release",
+                  content,
+                  count=1,
+              )
+              if count != 1:
+                  raise RuntimeError("Could not locate buildTypes.release in android/app/build.gradle")
+              gradle_path.write_text(updated, encoding="utf-8")
+          EOF
+
+            cd android
+            ./gradlew bundleRelease
+            cd ..
+
+            AAB_PATH=$(ls android/app/build/outputs/bundle/release/*.aab | head -n 1)
+            VERIFY_OUT=$(jarsigner -verify "$AAB_PATH")
+            echo "$VERIFY_OUT"
+            echo "$VERIFY_OUT" | grep -q "jar verified."
+            if echo "$VERIFY_OUT" | grep -q "jar is unsigned."; then
+              echo "::error::Release AAB is unsigned!"
+              exit 1
+            fi
+          else
+            echo "::warning::Release signing secrets (KEYSTORE_BASE64, KEY_ALIAS, KEY_PASSWORD, STORE_PASSWORD) are not all set; building unsigned AAB."
+            cd android
+            ./gradlew bundleRelease
+          fi
+
+      - name: Cleanup Keystore
+        if: always()
+        run: rm -f android/app/upload-keystore.jks
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
