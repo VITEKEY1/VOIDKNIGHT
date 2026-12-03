@@ -6,6 +6,8 @@ function createMockAdMob(overrides: Partial<CapacitorAdMobPlugin> = {}): Capacit
     initialize: vi.fn(async () => {}),
     prepareRewardVideoAd: vi.fn(async () => {}),
     showRewardVideoAd: vi.fn(async () => ({ type: "gold", amount: 1 })),
+    prepareRewardInterstitialAd: vi.fn(async () => {}),
+    showRewardInterstitialAd: vi.fn(async () => ({ type: "gold", amount: 1 })),
     prepareInterstitial: vi.fn(async () => {}),
     showInterstitial: vi.fn(async () => {}),
     addListener: vi.fn(() => ({ remove: vi.fn() })),
@@ -14,6 +16,14 @@ function createMockAdMob(overrides: Partial<CapacitorAdMobPlugin> = {}): Capacit
 }
 
 describe("AdService", () => {
+  it("uses production AdMob IDs with test mode disabled by default", () => {
+    expect(ADMOB_CONFIG.androidAppId).toBe("ca-app-pub-7043667546691051~2845047262");
+    expect(ADMOB_CONFIG.rewardedAdId).toBe("ca-app-pub-7043667546691051/7552477571");
+    expect(ADMOB_CONFIG.interstitialAdId).toBe("ca-app-pub-7043667546691051/5275769484");
+    expect(ADMOB_CONFIG.rewardedInterstitialAdId).toBe("ca-app-pub-7043667546691051/2629424840");
+    expect(ADMOB_CONFIG.isTesting).toBe(false);
+  });
+
   it("runs web simulation for rewarded ads when not in native Capacitor", async () => {
     const lifecycle: boolean[] = [];
     const service = new AdService({
@@ -39,9 +49,10 @@ describe("AdService", () => {
       getAdMobPlugin: () => rewardAd,
     });
     expect(await serviceRewarded.showRewarded(async () => true)).toBe("rewarded");
+    expect(rewardAd.initialize).toHaveBeenCalledWith({ initializeForTesting: false });
     expect(rewardAd.prepareRewardVideoAd).toHaveBeenCalledWith({
-      adId: ADMOB_CONFIG.rewardedAdId,
-      isTesting: ADMOB_CONFIG.isTesting,
+      adId: "ca-app-pub-7043667546691051/7552477571",
+      isTesting: false,
     });
 
     const cancelledAd = createMockAdMob({
@@ -86,6 +97,40 @@ describe("AdService", () => {
     expect(await service.showRewarded(async () => false)).toBe("rewarded");
   });
 
+  it("supports rewarded interstitial ads with production ID and listener/item verification", async () => {
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const adMob = createMockAdMob({
+      addListener: vi.fn((eventName, cb) => {
+        listeners.set(eventName, cb);
+        return { remove: vi.fn() };
+      }),
+      showRewardInterstitialAd: vi.fn(async () => {
+        listeners.get("onRewardedInterstitialAdReward")?.({ type: "bonus", amount: 1 });
+        return undefined;
+      }),
+    });
+
+    const service = new AdService({
+      isNativePlatform: () => true,
+      getAdMobPlugin: () => adMob,
+    });
+
+    expect(await service.showRewardedInterstitial(async () => false)).toBe("rewarded");
+    expect(adMob.prepareRewardInterstitialAd).toHaveBeenCalledWith({
+      adId: "ca-app-pub-7043667546691051/2629424840",
+      isTesting: false,
+    });
+
+    const cancelledAd = createMockAdMob({
+      showRewardInterstitialAd: vi.fn(async () => undefined),
+    });
+    const cancelledService = new AdService({
+      isNativePlatform: () => true,
+      getAdMobPlugin: () => cancelledAd,
+    });
+    expect(await cancelledService.showRewardedInterstitial(async () => true)).toBe("cancelled");
+  });
+
   it("enforces every-2-games cadence and 90-second cooldown for interstitial ads", async () => {
     let clock = 1_000_000;
     const adMob = createMockAdMob();
@@ -102,6 +147,10 @@ describe("AdService", () => {
     // Game 2 ends -> first eligible interstitial shows
     service.recordRunCompleted();
     expect(await service.maybeShowInterstitial()).toBe(true);
+    expect(adMob.prepareInterstitial).toHaveBeenCalledWith({
+      adId: "ca-app-pub-7043667546691051/5275769484",
+      isTesting: false,
+    });
     expect(adMob.showInterstitial).toHaveBeenCalledTimes(1);
 
     // 2 quick games within 40 seconds (< 90s cooldown) -> blocked

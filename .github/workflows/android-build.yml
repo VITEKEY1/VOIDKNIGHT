@@ -35,10 +35,11 @@ jobs:
 
       - name: Install dependencies & build web bundle
         env:
-          VITE_ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-3940256099942544~3347511713' }}
-          VITE_ADMOB_REWARDED_ID: ${{ vars.ADMOB_REWARDED_ID || 'ca-app-pub-3940256099942544/5224354917' }}
-          VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.ADMOB_INTERSTITIAL_ID || 'ca-app-pub-3940256099942544/1033173712' }}
-          VITE_ADMOB_TESTING: ${{ vars.ADMOB_TESTING || 'true' }}
+          VITE_ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-7043667546691051~2845047262' }}
+          VITE_ADMOB_REWARDED_ID: ${{ vars.ADMOB_REWARDED_ID || 'ca-app-pub-7043667546691051/7552477571' }}
+          VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.ADMOB_INTERSTITIAL_ID || 'ca-app-pub-7043667546691051/5275769484' }}
+          VITE_ADMOB_REWARDED_INTERSTITIAL_ID: ${{ vars.ADMOB_REWARDED_INTERSTITIAL_ID || 'ca-app-pub-7043667546691051/2629424840' }}
+          VITE_ADMOB_TESTING: ${{ vars.ADMOB_TESTING || 'false' }}
         run: |
           npm install --legacy-peer-deps
           npm install --save-dev @capacitor/assets --legacy-peer-deps
@@ -89,10 +90,10 @@ jobs:
 
       - name: Configure AndroidManifest.xml
         env:
-          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-3940256099942544~3347511713' }}
+          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-7043667546691051~2845047262' }}
         run: |
           python3 - << 'EOF'
-          import os
+          import os, re
           from pathlib import Path
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
@@ -100,7 +101,10 @@ jobs:
           if 'android:name=".MainActivity"' in content and 'android:screenOrientation=' not in content:
               content = content.replace('android:name=".MainActivity"', 'android:name=".MainActivity"\n            android:screenOrientation="portrait"', 1)
           meta_tag = f'        <meta-data\n            android:name="com.google.android.gms.ads.APPLICATION_ID"\n            android:value="{app_id}" />\n'
-          if 'com.google.android.gms.ads.APPLICATION_ID' not in content:
+          pattern = r'<meta-data[^>]*android:name="com\.google\.android\.gms\.ads\.APPLICATION_ID"[^>]*/>'
+          if re.search(pattern, content):
+              content = re.sub(pattern, meta_tag.strip(), content, count=1)
+          else:
               content = content.replace('    </application>', f'{meta_tag}    </application>', 1)
           manifest_path.write_text(content, encoding="utf-8")
           EOF

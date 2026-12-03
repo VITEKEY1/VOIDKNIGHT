@@ -14,10 +14,11 @@ Every push (or manual `workflow_dispatch`) builds `dist/client`, syncs Capacitor
 
 ### Production Release Variables & Secrets
 - **Repository Variables** (`Settings → Secrets and variables → Actions → Variables`):
-  - `ADMOB_APP_ID`: Production AdMob App ID (`ca-app-pub-...~...`)
-  - `ADMOB_REWARDED_ID`: Production Rewarded Ad Unit ID (`ca-app-pub-.../...`)
-  - `ADMOB_INTERSTITIAL_ID`: Production Interstitial Ad Unit ID (`ca-app-pub-.../...`)
-  - `ADMOB_TESTING`: Set to `false` for Google Play release
+  - `ADMOB_APP_ID`: Production AdMob App ID (`ca-app-pub-7043667546691051~2845047262`)
+  - `ADMOB_REWARDED_ID`: Production Rewarded Ad Unit ID (`ca-app-pub-7043667546691051/7552477571`)
+  - `ADMOB_INTERSTITIAL_ID`: Production Interstitial Ad Unit ID (`ca-app-pub-7043667546691051/5275769484`)
+  - `ADMOB_REWARDED_INTERSTITIAL_ID`: Production Rewarded Interstitial Ad Unit ID (`ca-app-pub-7043667546691051/2629424840`)
+  - `ADMOB_TESTING`: Defaults to `false` for Google Play release
   - Optional: `ANDROID_VERSION_CODE`, `ANDROID_VERSION_NAME` (auto-increments using `github.run_number` if omitted)
 - **Repository Secrets** (`Settings → Secrets and variables → Actions → Secrets`):
   - `KEYSTORE_BASE64`, `KEY_ALIAS`, `KEY_PASSWORD`, `STORE_PASSWORD` (for signed `.aab` output)

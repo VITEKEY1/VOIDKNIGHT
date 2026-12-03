@@ -1,24 +1,23 @@
 /**
  * Centralized Advertising Abstraction Layer for Web Preview & Android (Capacitor + AdMob).
  *
- * GOOGLE PLAY SETUP INSTRUCTIONS:
- * 1. Install Capacitor & AdMob in your native project:
- *    npm install @capacitor/core @capacitor/android @capacitor-community/admob
- * 2. Replace the AdMob App ID below (and in android/app/src/main/AndroidManifest.xml)
- *    with your real Google AdMob App ID.
- * 3. Replace `rewardedAdId` and `interstitialAdId` with your production Ad Unit IDs
- *    from your AdMob console and set `isTesting: false` before publishing to Google Play.
+ * GOOGLE PLAY PRODUCTION CONFIGURATION:
+ * - AdMob App ID is configured below and injected into android/app/src/main/AndroidManifest.xml
+ *   by `.github/workflows/android-build.yml`.
+ * - Test mode (`isTesting`) defaults to `false` for Google Play production releases.
  */
 
 import type { CapacitorHapticsPlugin } from "./haptics";
 
 export interface AdMobConfig {
-  /** Your Google AdMob App ID (also configure in AndroidManifest.xml). */
+  /** Your Google AdMob App ID (also configured in AndroidManifest.xml). */
   readonly androidAppId: string;
   /** Ad Unit ID for Rewarded Video ads. */
   readonly rewardedAdId: string;
   /** Ad Unit ID for Interstitial ads. */
   readonly interstitialAdId: string;
+  /** Ad Unit ID for Rewarded Interstitial ads. */
+  readonly rewardedInterstitialAdId: string;
   /** Set to `false` in production builds for Google Play. */
   readonly isTesting: boolean;
   /** Show an interstitial at most once every N completed runs. */
@@ -27,10 +26,11 @@ export interface AdMobConfig {
   readonly interstitialCooldownMs: number;
 }
 
-export const GOOGLE_TEST_ADMOB_IDS = {
-  androidAppId: "ca-app-pub-3940256099942544~3347511713",
-  rewardedAdId: "ca-app-pub-3940256099942544/5224354917",
-  interstitialAdId: "ca-app-pub-3940256099942544/1033173712",
+export const PRODUCTION_ADMOB_IDS = {
+  androidAppId: "ca-app-pub-7043667546691051~2845047262",
+  rewardedAdId: "ca-app-pub-7043667546691051/7552477571",
+  interstitialAdId: "ca-app-pub-7043667546691051/5275769484",
+  rewardedInterstitialAdId: "ca-app-pub-7043667546691051/2629424840",
 } as const;
 
 function readEnvString(key: string): string | undefined {
@@ -45,19 +45,21 @@ function readEnvTestingFlag(): boolean {
   if (typeof raw === "boolean") return raw;
   if (typeof raw === "string") {
     const normalized = raw.trim().toLowerCase();
-    if (normalized === "false" || normalized === "0" || normalized === "no") return false;
     if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+    if (normalized === "false" || normalized === "0" || normalized === "no") return false;
   }
-  return true;
+  return false;
 }
 
 export function resolveAdMobConfig(): AdMobConfig {
   return {
-    // Set VITE_ADMOB_APP_ID / VITE_ADMOB_* or replace defaults below before Google Play production launch.
-    androidAppId: readEnvString("VITE_ADMOB_APP_ID") ?? GOOGLE_TEST_ADMOB_IDS.androidAppId,
-    rewardedAdId: readEnvString("VITE_ADMOB_REWARDED_ID") ?? GOOGLE_TEST_ADMOB_IDS.rewardedAdId,
+    androidAppId: readEnvString("VITE_ADMOB_APP_ID") ?? PRODUCTION_ADMOB_IDS.androidAppId,
+    rewardedAdId: readEnvString("VITE_ADMOB_REWARDED_ID") ?? PRODUCTION_ADMOB_IDS.rewardedAdId,
     interstitialAdId:
-      readEnvString("VITE_ADMOB_INTERSTITIAL_ID") ?? GOOGLE_TEST_ADMOB_IDS.interstitialAdId,
+      readEnvString("VITE_ADMOB_INTERSTITIAL_ID") ?? PRODUCTION_ADMOB_IDS.interstitialAdId,
+    rewardedInterstitialAdId:
+      readEnvString("VITE_ADMOB_REWARDED_INTERSTITIAL_ID") ??
+      PRODUCTION_ADMOB_IDS.rewardedInterstitialAdId,
     isTesting: readEnvTestingFlag(),
     interstitialEveryGames: 2,
     interstitialCooldownMs: 90_000,
@@ -100,6 +102,8 @@ export interface CapacitorAdMobPlugin {
   showPrivacyOptionsForm?(): Promise<void>;
   prepareRewardVideoAd(options: { adId: string; isTesting?: boolean }): Promise<unknown>;
   showRewardVideoAd(): Promise<AdMobRewardItem | undefined>;
+  prepareRewardInterstitialAd?(options: { adId: string; isTesting?: boolean }): Promise<unknown>;
+  showRewardInterstitialAd?(): Promise<AdMobRewardItem | undefined>;
   prepareInterstitial(options: { adId: string; isTesting?: boolean }): Promise<unknown>;
   showInterstitial(): Promise<void>;
   addListener?(
@@ -325,6 +329,86 @@ export class AdService {
           if (failed) return "error";
 
           const rewardItem = await adMob.showRewardVideoAd();
+          if (failed) return "error";
+
+          if (rewardEarned || isValidRewardItem(rewardItem)) {
+            return "rewarded";
+          }
+          return "cancelled";
+        } catch {
+          return "error";
+        } finally {
+          await Promise.allSettled(listeners.map((listener) => Promise.resolve(listener.remove())));
+        }
+      } finally {
+        this.onAdLifecycle?.(false);
+        this.activeRewardPromise = null;
+      }
+    };
+
+    this.activeRewardPromise = run();
+    return this.activeRewardPromise;
+  }
+
+  /**
+   * Shows a Rewarded Interstitial ad for optional bonus transitions.
+   * - On Android/Capacitor: uses @capacitor-community/admob and returns "rewarded" ONLY when
+   *   the reward callback or resolved AdMobRewardItem confirms completion.
+   * - On Web Preview: delegates to `simulateWebReward()`.
+   */
+  async showRewardedInterstitial(
+    simulateWebReward: () => Promise<boolean>,
+  ): Promise<RewardOutcome> {
+    if (this.activeRewardPromise) return this.activeRewardPromise;
+
+    const run = async (): Promise<RewardOutcome> => {
+      this.onAdLifecycle?.(true);
+      try {
+        if (!this.isNativePlatform()) {
+          const completed = await simulateWebReward();
+          return completed ? "rewarded" : "cancelled";
+        }
+
+        await this.init();
+        if (!this.canServeAds()) {
+          await this.requestConsentIfNeeded();
+        }
+        if (!this.canServeAds()) {
+          return "error";
+        }
+        const adMob = this.getAdMobPlugin();
+        if (!adMob?.prepareRewardInterstitialAd || !adMob?.showRewardInterstitialAd) {
+          return "error";
+        }
+
+        let rewardEarned = false;
+        let failed = false;
+        const listeners: AdPluginListenerHandle[] = [];
+
+        const register = async (event: string, cb: (payload: unknown) => void) => {
+          if (!adMob.addListener) return;
+          const handle = await adMob.addListener(event, cb);
+          if (handle) listeners.push(handle);
+        };
+
+        try {
+          await register("onRewardedInterstitialAdReward", () => {
+            rewardEarned = true;
+          });
+          await register("onRewardedInterstitialAdFailedToLoad", () => {
+            failed = true;
+          });
+          await register("onRewardedInterstitialAdFailedToShow", () => {
+            failed = true;
+          });
+
+          await adMob.prepareRewardInterstitialAd({
+            adId: this.config.rewardedInterstitialAdId,
+            isTesting: this.config.isTesting,
+          });
+          if (failed) return "error";
+
+          const rewardItem = await adMob.showRewardInterstitialAd();
           if (failed) return "error";
 
           if (rewardEarned || isValidRewardItem(rewardItem)) {
