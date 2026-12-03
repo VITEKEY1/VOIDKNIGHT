@@ -1,11 +1,27 @@
-<div align="center">
+# Void Knight
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A touch-first sci-fi roguelike survival game built with **React**, **TanStack Start (SPA)**, **Kontra**, and **Capacitor 8** for Android.
 
-  <h1>Built with AI Studio</h2>
+## Features
+- **50-Chapter Story Campaign (5 Acts × 10 Chapters)** + **Endless Abyss Mode**
+- **Bilingual UI & Story Archive (EN / TR)** with mission radio briefings and a lobby Codex
+- **6 Playable Knight Classes** with weapon evolutions, Overclock tiers, Class Mastery, daily quests, and 7-day login rewards
+- **Offline Dual-Layer Persistence** (`localStorage` + Capacitor `Preferences`)
+- **Android Packaging & Monetization**: Ready for `@capacitor-community/admob` + Google UMP GDPR consent and automated `.apk`/`.aab` builds via GitHub Actions
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Development
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+```sh
+npm install
+npm run dev
+```
 
-</div>
+## Verification & Build
+
+```sh
+npm test
+npm run lint
+npm run build
+```
+
+See `MOBILE.md` and `.env.example` for Android release signing and production AdMob configuration.
