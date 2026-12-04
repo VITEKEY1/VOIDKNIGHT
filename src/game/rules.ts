@@ -173,7 +173,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 560,
     bulletLife: 0.95,
     piercing: false,
-    portrait: "/void-knight.jpg",
+    portrait: "/void-knight.webp",
   },
   vanguard: {
     id: "vanguard",
@@ -187,7 +187,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 490,
     bulletLife: 0.44,
     piercing: false,
-    portrait: "/vanguard.jpg",
+    portrait: "/vanguard.webp",
   },
   spectre: {
     id: "spectre",
@@ -201,7 +201,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 980,
     bulletLife: 0.72,
     piercing: true,
-    portrait: "/spectre.jpg",
+    portrait: "/spectre.webp",
   },
   pyro: {
     id: "pyro",
@@ -215,7 +215,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 420,
     bulletLife: 0.52,
     piercing: true,
-    portrait: "/pyro.jpg",
+    portrait: "/pyro.webp",
   },
   valkyrie: {
     id: "valkyrie",
@@ -229,7 +229,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 840,
     bulletLife: 0.72,
     piercing: false,
-    portrait: "/valkyrie.jpg",
+    portrait: "/valkyrie.webp",
   },
   titan: {
     id: "titan",
@@ -243,7 +243,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
     bulletSpeed: 460,
     bulletLife: 0.95,
     piercing: false,
-    portrait: "/titan.jpg",
+    portrait: "/titan.webp",
   },
 };
 

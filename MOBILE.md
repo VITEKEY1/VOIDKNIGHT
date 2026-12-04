@@ -10,7 +10,7 @@ Void Knight runs as a touch-first React + Kontra canvas SPA packaged for Android
   - **Android Native**: Hard-locked to `@capacitor-community/admob` (never falls back to web simulation on native devices), with Google UMP GDPR consent (`requestConsentIfNeeded`, `canRequestAds`, and in-app `showPrivacyOptions()`).
 
 ## GitHub Actions APK / AAB Build (`.github/workflows/android-build.yml`)
-Every push (or manual `workflow_dispatch`) builds `dist/client`, syncs Capacitor Android, sets portrait orientation and AdMob manifest metadata, generates launcher icons from `public/void-knight.jpg`, auto-increments `versionCode`, and uploads both `.apk` and `.aab` artifacts.
+Every push (or manual `workflow_dispatch`) builds `dist/client`, syncs Capacitor Android, sets portrait orientation and AdMob manifest metadata, generates launcher icons from `public/void-knight.webp`, auto-increments `versionCode`, and uploads both `.apk` and `.aab` artifacts.
 
 ### Production Release Variables & Secrets
 - **Repository Variables** (`Settings → Secrets and variables → Actions → Variables`):

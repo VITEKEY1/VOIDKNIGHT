@@ -52,13 +52,96 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Generate App Icon from void-knight.jpg
+      - name: Configure Android applicationId, namespace & MainActivity package
+        run: |
+          python3 - << 'EOF'
+          import json
+          import re
+          import shutil
+          from pathlib import Path
+
+          app_id = json.loads(Path("capacitor.config.json").read_text(encoding="utf-8"))["appId"].strip()
+          if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+", app_id):
+              raise RuntimeError(f"Invalid Android appId in capacitor.config.json: {app_id}")
+
+          gradle_path = Path("android/app/build.gradle")
+          gradle = gradle_path.read_text(encoding="utf-8")
+          gradle, ns_count = re.subn(
+              r'(\bnamespace\s*(?:=\s*)?)"[^"]*"',
+              rf'\g<1>"{app_id}"',
+              gradle,
+              count=1,
+          )
+          gradle, id_count = re.subn(
+              r'(\bapplicationId\s*(?:=\s*)?)"[^"]*"',
+              rf'\g<1>"{app_id}"',
+              gradle,
+              count=1,
+          )
+          if ns_count == 0 or id_count == 0:
+              raise RuntimeError("Could not locate namespace/applicationId in android/app/build.gradle")
+          gradle_path.write_text(gradle, encoding="utf-8")
+
+          strings_path = Path("android/app/src/main/res/values/strings.xml")
+          if strings_path.exists():
+              strings = strings_path.read_text(encoding="utf-8")
+              strings = re.sub(
+                  r'(<string\s+name="package_name">)[^<]*(</string>)',
+                  rf'\g<1>{app_id}\g<2>',
+                  strings,
+              )
+              strings = re.sub(
+                  r'(<string\s+name="custom_url_scheme">)[^<]*(</string>)',
+                  rf'\g<1>{app_id}\g<2>',
+                  strings,
+              )
+              strings_path.write_text(strings, encoding="utf-8")
+
+          main_root = Path("android/app/src/main")
+          activities = list(main_root.rglob("MainActivity.java")) + list(main_root.rglob("MainActivity.kt"))
+          if not activities:
+              raise RuntimeError("Could not locate MainActivity.java or MainActivity.kt under android/app/src/main")
+
+          rel_pkg_dir = Path(*app_id.split("."))
+          for act_path in activities:
+              text = act_path.read_text(encoding="utf-8")
+              semicolon = ";" if act_path.suffix == ".java" else ""
+              text, pkg_count = re.subn(
+                  r'^package\s+[A-Za-z0-9_.]+\s*;?',
+                  f"package {app_id}{semicolon}",
+                  text,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
+              if pkg_count == 0:
+                  raise RuntimeError(f"Could not update package declaration in {act_path}")
+
+              lang_root = "kotlin" if "kotlin" in act_path.parts and act_path.suffix == ".kt" else "java"
+              target_dir = main_root / lang_root / rel_pkg_dir
+              target_dir.mkdir(parents=True, exist_ok=True)
+              target_path = target_dir / act_path.name
+              target_path.write_text(text, encoding="utf-8")
+
+              if act_path.resolve() != target_path.resolve():
+                  act_path.unlink()
+                  parent = act_path.parent
+                  src_lang_root = main_root / lang_root
+                  while parent != src_lang_root and parent != main_root:
+                      if any(parent.iterdir()):
+                          break
+                      shutil.rmtree(parent, ignore_errors=True)
+                      parent = parent.parent
+
+          print(f"Configured Android package ID: {app_id}")
+          EOF
+
+      - name: Generate App Icon from void-knight.webp
         run: |
           pip install pillow
           mkdir -p assets
           python3 - << 'EOF'
           from PIL import Image
-          img = Image.open("public/void-knight.jpg").convert("RGBA")
+          img = Image.open("public/void-knight.webp").convert("RGBA")
           w, h = img.size
           size = min(w, h)
           left = (w - size) // 2

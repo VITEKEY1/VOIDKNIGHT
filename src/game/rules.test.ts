@@ -433,9 +433,9 @@ describe("endgame progression: Overclock (13-20), Class Mastery (1-5), 7-Day Log
     expect(KNIGHT_CLASSES.pyro.cost).toBe(50000);
     expect(KNIGHT_CLASSES.valkyrie.cost).toBe(100000);
     expect(KNIGHT_CLASSES.titan.cost).toBe(250000);
-    expect(KNIGHT_CLASSES.pyro.portrait).toBe("/pyro.jpg");
-    expect(KNIGHT_CLASSES.valkyrie.portrait).toBe("/valkyrie.jpg");
-    expect(KNIGHT_CLASSES.titan.portrait).toBe("/titan.jpg");
+    expect(KNIGHT_CLASSES.pyro.portrait).toBe("/pyro.webp");
+    expect(KNIGHT_CLASSES.valkyrie.portrait).toBe("/valkyrie.webp");
+    expect(KNIGHT_CLASSES.titan.portrait).toBe("/titan.webp");
 
     expect(startingHealth(0, "pyro")).toBe(115);
     expect(startingHealth(0, "valkyrie")).toBe(100);
@@ -504,8 +504,8 @@ describe("v1.1+ architecture: portraits, dynamic registries, save migration & du
       "valkyrie",
       "titan",
     ]);
-    expect(KNIGHT_CLASSES.vanguard.portrait).toBe("/vanguard.jpg");
-    expect(KNIGHT_CLASSES.spectre.portrait).toBe("/spectre.jpg");
+    expect(KNIGHT_CLASSES.vanguard.portrait).toBe("/vanguard.webp");
+    expect(KNIGHT_CLASSES.spectre.portrait).toBe("/spectre.webp");
     const portraits = KNIGHT_CLASS_IDS.map((id) => KNIGHT_CLASSES[id].portrait);
     expect(new Set(portraits).size).toBe(KNIGHT_CLASS_IDS.length);
   });
