@@ -1,5 +1,5 @@
 {
-  "appId": "com.voidknight.survivor.game",
+  "appId": "com.gngp.voidknight",
   "appName": "Void Knight",
   "webDir": "dist/client",
   "bundledWebRuntime": false

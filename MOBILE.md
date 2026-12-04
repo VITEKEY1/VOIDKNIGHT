@@ -1,6 +1,6 @@
 # Mobile Packaging & Android Release Guide
 
-Void Knight runs as a touch-first React + Kontra canvas SPA packaged for Android with **Capacitor 8** (`capacitor.config.json`, `appId: "com.voidknight.survivor.game"`, `webDir: "dist/client"`).
+Void Knight runs as a touch-first React + Kontra canvas SPA packaged for Android with **Capacitor 8** (`capacitor.config.json`, `appId: "com.gngp.voidknight"`, `webDir: "dist/client"`).
 
 ## Architecture Highlights
 - **Offline Storage**: Dual-layer persistence in `src/game/storage.ts` mirroring `localStorage` with native Android `SharedPreferences` (`@capacitor/preferences`).
