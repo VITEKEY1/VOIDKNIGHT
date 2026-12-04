@@ -1129,7 +1129,9 @@ function Index() {
                   : "Hayatta kalma arenası. Hareket etmek için sürükle veya yön tuşlarını kullan."
               }
             />
-            <div className="hud">
+            <div
+              className={`hud ${stats.bossHp > 0 && stats.bossKind === "final" ? "has-final-boss" : ""}`}
+            >
               <div className="hud-top">
                 <div className="hp-group">
                   <div className="hp-label">
@@ -1151,6 +1153,20 @@ function Index() {
                   </Button>
                 </div>
               </div>
+              {stats.bossHp > 0 && stats.bossKind === "final" && (
+                <div className="boss-health is-final" role="status" aria-live="polite">
+                  <div className="boss-health-head">
+                    <span className="boss-health-tag">
+                      <Skull />
+                      {bossLabel}
+                    </span>
+                    <span className="boss-health-pct">
+                      {Math.max(1, Math.ceil((stats.bossHp / Math.max(1, stats.bossMax)) * 100))}%
+                    </span>
+                  </div>
+                  <Meter value={stats.bossHp} max={stats.bossMax} />
+                </div>
+              )}
               {radioMessage && (
                 <div className="radio-comm" role="status" aria-live="polite">
                   <span className="radio-comm-icon">
@@ -1240,12 +1256,6 @@ function Index() {
                       } as CSSProperties
                     }
                   />
-                </div>
-              )}
-              {stats.bossHp > 0 && (
-                <div className={`boss-health ${stats.bossKind === "final" ? "is-final" : ""}`}>
-                  {bossLabel}
-                  <Meter value={stats.bossHp} max={stats.bossMax} />
                 </div>
               )}
               {stats.warning && (

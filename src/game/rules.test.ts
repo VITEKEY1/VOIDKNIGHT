@@ -657,4 +657,22 @@ describe("v1.1+ architecture: portraits, dynamic registries, save migration & du
     expect(migrateSave({ language: "en" }, "2026-12-03", "tr").language).toBe("en");
     expect(migrateSave({ gold: 500 }, "2026-12-03", "tr").language).toBe("tr");
   });
+
+  it("maps each biome trait to its Wave-5 mini-boss archetype and computes Act V phase thresholds", async () => {
+    const { actBossPhaseForRatio, miniBossArchetypeForTrait } = await import("./engine");
+    expect(miniBossArchetypeForTrait("standard")).toBe("aegis");
+    expect(miniBossArchetypeForTrait("fire")).toBe("creeper");
+    expect(miniBossArchetypeForTrait("ice")).toBe("drone");
+    expect(miniBossArchetypeForTrait("acid")).toBe("acid");
+    expect(miniBossArchetypeForTrait("crimson")).toBe("stalker");
+
+    expect(actBossPhaseForRatio(1.0)).toBe(1);
+    expect(actBossPhaseForRatio(0.76)).toBe(1);
+    expect(actBossPhaseForRatio(0.75)).toBe(2);
+    expect(actBossPhaseForRatio(0.51)).toBe(2);
+    expect(actBossPhaseForRatio(0.5)).toBe(3);
+    expect(actBossPhaseForRatio(0.26)).toBe(3);
+    expect(actBossPhaseForRatio(0.25)).toBe(4);
+    expect(actBossPhaseForRatio(0.05)).toBe(4);
+  });
 });

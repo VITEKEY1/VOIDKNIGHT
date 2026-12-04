@@ -1287,22 +1287,62 @@
   pointer-events: none;
 }
 .boss-health {
-  position: absolute;
-  top: calc(115px + var(--safe-top));
-  left: max(35px, var(--safe-left));
-  right: max(35px, var(--safe-right));
-  text-align: center;
-  font: 600 13px var(--font-display);
+  margin-top: 6px;
+  padding: 4px 8px 5px;
+  border-radius: 4px;
+  background: color-mix(in oklch, var(--card) 82%, transparent);
+  border: 1px solid color-mix(in oklch, var(--destructive) 48%, var(--border));
+  backdrop-filter: blur(4px);
   color: var(--destructive);
 }
 .boss-health.is-final {
   color: var(--gold);
+  border-color: color-mix(in oklch, var(--gold) 45%, var(--destructive));
+}
+.boss-health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 700 10px/1.1 var(--font-display);
+  letter-spacing: 0.05em;
+}
+.boss-health-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.boss-health-tag svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--destructive);
+}
+.boss-health-pct {
+  font: 600 9px/1 var(--font-mono);
+  color: var(--foreground);
+  flex: none;
+}
+.boss-health .meter {
+  height: 4px;
+  margin-top: 4px;
 }
 .boss-health .meter > i {
   background: var(--destructive);
 }
 .boss-health.is-final .meter > i {
   background: linear-gradient(90deg, var(--destructive), var(--gold));
+}
+.hud.has-final-boss .hud-resources {
+  top: calc(102px + var(--safe-top));
+}
+.hud.has-final-boss .supply-banner,
+.hud.has-final-boss .radio-comm {
+  top: calc(98px + var(--safe-top));
 }
 .boss-warning {
   position: absolute;

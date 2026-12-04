@@ -84,6 +84,24 @@ export interface Stats {
   supplyArrow: SupplyArrow | null;
 }
 
+export type EnemyTrait = "standard" | "fire" | "ice" | "acid" | "crimson";
+export type MiniBossArchetype = "aegis" | "creeper" | "drone" | "acid" | "stalker";
+
+export function miniBossArchetypeForTrait(trait: EnemyTrait): MiniBossArchetype {
+  if (trait === "fire") return "creeper";
+  if (trait === "ice") return "drone";
+  if (trait === "acid") return "acid";
+  if (trait === "crimson") return "stalker";
+  return "aegis";
+}
+
+export function actBossPhaseForRatio(hpRatio: number): 1 | 2 | 3 | 4 {
+  if (hpRatio <= 0.25) return 4;
+  if (hpRatio <= 0.5) return 3;
+  if (hpRatio <= 0.75) return 2;
+  return 1;
+}
+
 type EnemyKind = "swarm" | "brute" | "drone" | "creeper" | "aegis" | "stalker" | "boss";
 type BulletStyle =
   | "plasma"
@@ -113,6 +131,21 @@ interface BossLaserState {
   sweepDir: 1 | -1;
 }
 
+interface BossChargeState {
+  phase: "aim" | "dash";
+  timer: number;
+  angle: number;
+  tx: number;
+  ty: number;
+}
+
+interface BossCryoBeamState {
+  phase: "aim" | "fire";
+  baseAngle: number;
+  timer: number;
+  angles: number[];
+}
+
 interface StalkerState {
   phase: "aim" | "lunge";
   timer: number;
@@ -130,8 +163,9 @@ interface Enemy {
   kind: EnemyKind;
   isFinal?: boolean;
   isActBoss?: boolean;
+  miniArchetype?: MiniBossArchetype;
   elite?: boolean;
-  trait?: "standard" | "fire" | "ice" | "acid" | "crimson";
+  trait?: EnemyTrait;
   r: number;
   timer: number;
   angle: number;
@@ -147,6 +181,19 @@ interface Enemy {
   aoeTimer?: number;
   laserTimer?: number;
   laserState?: BossLaserState | undefined;
+  chargeTimer?: number;
+  chargeState?: BossChargeState | undefined;
+  spiralTimer?: number;
+  spiralActive?: number;
+  spiralTick?: number;
+  spiralAngle?: number;
+  lavaTimer?: number;
+  cryoTimer?: number;
+  cryoBeams?: BossCryoBeamState | undefined;
+  sporeTimer?: number;
+  miniSkillTimer?: number;
+  miniFuse?: number;
+  hivePhase?: 1 | 2 | 3 | 4;
   enraged?: boolean;
   enrageFxTimer?: number;
   stalkerTimer?: number;
@@ -175,6 +222,25 @@ interface HazardPuddle {
   r: number;
   life: number;
   maxLife: number;
+  kind?: "acid" | "lava";
+}
+
+interface CryoTrap {
+  x: number;
+  y: number;
+  r: number;
+  elapsed: number;
+  delay: number;
+  damage: number;
+}
+
+interface SporePod {
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  timer: number;
+  maxTimer: number;
 }
 
 interface TelegraphZone {
@@ -443,6 +509,8 @@ export class Arena {
     [];
   private shockwaves: ShockwaveRing[] = [];
   private telegraphs: TelegraphZone[] = [];
+  private cryoTraps: CryoTrap[] = [];
+  private sporePods: SporePod[] = [];
   private supplyPod: SupplyPod | null = null;
   private supplyNoticeTimer = 0;
   private overdriveTimer = 0;
@@ -813,10 +881,14 @@ export class Arena {
     this.stats.slowed = false;
     this.puddles = [];
     this.telegraphs = [];
+    this.cryoTraps = [];
+    this.sporePods = [];
     this.bullets = [];
     const activeFinal = this.enemies.find((e) => e.isFinal);
     if (activeFinal) {
       activeFinal.laserState = undefined;
+      activeFinal.chargeState = undefined;
+      activeFinal.cryoBeams = undefined;
       const dx = activeFinal.x - this.player.x;
       const dy = activeFinal.y - this.player.y;
       const dist = Math.hypot(dx, dy);
@@ -948,7 +1020,20 @@ export class Arena {
     };
     if (type === "boss") {
       enemy.aoeTimer = isFinal ? 3.2 : 4.2;
-      if (isActBoss) enemy.laserTimer = 5.5;
+      if (!isFinal) {
+        enemy.miniArchetype = miniBossArchetypeForTrait(trait);
+        enemy.miniSkillTimer = 2.6;
+      }
+      if (isActBoss) {
+        enemy.laserTimer = 5.5;
+        enemy.chargeTimer = 3.2;
+        enemy.spiralTimer = 2.5;
+        enemy.spiralAngle = 0;
+        enemy.lavaTimer = 2.8;
+        enemy.cryoTimer = 3.0;
+        enemy.sporeTimer = 2.6;
+        enemy.hivePhase = 1;
+      }
     }
     if (type === "stalker") {
       enemy.stalkerTimer = 1.4 + Math.random() * 1.4;
@@ -1081,15 +1166,93 @@ export class Arena {
     }
   }
 
-  private spawnPuddle(x: number, y: number, radius = 34) {
+  private spawnPuddle(
+    x: number,
+    y: number,
+    radius = 34,
+    kind: "acid" | "lava" = "acid",
+    duration = 5.5,
+  ) {
     if (this.puddles.length >= 16) this.puddles.shift();
     this.puddles.push({
       x,
       y,
       r: radius,
-      life: 5.5,
-      maxLife: 5.5,
+      life: duration,
+      maxLife: duration,
+      kind,
     });
+  }
+
+  private spawnSporePod(originX: number, originY: number) {
+    if (this.sporePods.length >= 4) return;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 110 + Math.random() * 110;
+    const px = Math.max(70, Math.min(ARENA_WIDTH - 70, originX + Math.cos(angle) * dist));
+    const py = Math.max(90, Math.min(ARENA_HEIGHT - 90, originY + Math.sin(angle) * dist));
+    this.sporePods.push({
+      x: px,
+      y: py,
+      hp: 4,
+      maxHp: 4,
+      timer: 3.0,
+      maxTimer: 3.0,
+    });
+    this.burst(px, py, this.c("toxic"), 10);
+  }
+
+  private destroySporePod(pod: SporePod, hatched: boolean) {
+    if (hatched) {
+      this.audio.play("boom");
+      this.burst(pod.x, pod.y, this.c("toxic"), 20);
+      this.shockwaves.push({
+        x: pod.x,
+        y: pod.y,
+        r: 8,
+        maxR: 72,
+        life: 0.3,
+        maxLife: 0.3,
+        color: this.c("toxic"),
+        width: 3.5,
+      });
+      if (this.enemies.length < 70) {
+        const trait = this.effectiveTrait();
+        const hpScale = this.mode === "endless" ? 1.15 : this.chapterCfg.hpScale;
+        const waveScale = 1 + this.stats.wave * (this.mode === "endless" ? 0.16 : 0.13);
+        const kinds: EnemyKind[] = ["swarm", "creeper"];
+        for (let k = 0; k < 2; k++) {
+          const kind = kinds[k % kinds.length] ?? "swarm";
+          const baseHp = kind === "creeper" ? 28 : 23;
+          const hp = baseHp * hpScale * this.diffCfg.enemyScale * waveScale;
+          const ox = Math.max(30, Math.min(ARENA_WIDTH - 30, pod.x + (k === 0 ? -16 : 16)));
+          const oy = Math.max(40, Math.min(ARENA_HEIGHT - 40, pod.y));
+          this.enemies.push({
+            id: this.nextId++,
+            x: ox,
+            y: oy,
+            hp,
+            max: hp,
+            kind,
+            trait,
+            r: kind === "creeper" ? 15 : 14,
+            timer: 0,
+            angle: Math.atan2(this.player.y - oy, this.player.x - ox),
+            flash: 0,
+          });
+        }
+      }
+    } else {
+      this.audio.play("coin");
+      this.burst(pod.x, pod.y, this.c("energy"), 16);
+      this.loot.push({ x: pod.x, y: pod.y, gold: false, amount: 2 });
+      this.spawnText(
+        pod.x,
+        pod.y - 12,
+        this.save.language === "tr" ? "İMHA!" : "CLEARED!",
+        0.7,
+        true,
+      );
+    }
   }
 
   private spawnSupplyPod() {
@@ -1247,31 +1410,74 @@ export class Arena {
     } else {
       this.burst(e.x, e.y, crit ? this.c("gold") : this.enemyAccentColor(e), crit ? 5 : 3);
     }
-    if (e.kind === "boss" && e.hp > 0 && !e.enraged && e.hp <= e.max * 0.5) {
-      e.enraged = true;
-      e.enrageFxTimer = 1.15;
-      const rageColor = e.isFinal ? this.c("gold") : this.c("danger");
-      this.shake = Math.max(this.shake, e.isFinal ? 12 : 8);
-      this.audio.play("nova");
-      void hapticsService.impact("MEDIUM");
-      this.shockwaves.push({
-        x: e.x,
-        y: e.y,
-        r: 14,
-        maxR: e.isFinal ? 230 : 170,
-        life: 0.55,
-        maxLife: 0.55,
-        color: rageColor,
-        width: e.isFinal ? 6 : 5,
-      });
-      this.burst(e.x, e.y, rageColor, 28);
-      this.spawnText(
-        e.x,
-        e.y - e.r - 14,
-        this.save.language === "tr" ? "ÖFKE FAZI!" : "PHASE II!",
-        1.0,
-        true,
-      );
+    if (e.kind === "boss" && e.hp > 0) {
+      const trait = this.effectiveTrait(e);
+      if (e.isActBoss && trait === "crimson") {
+        const nextPhase = actBossPhaseForRatio(e.hp / Math.max(1, e.max));
+        const prevPhase = e.hivePhase ?? 1;
+        if (nextPhase > prevPhase) {
+          e.hivePhase = nextPhase;
+          if (nextPhase >= 3) e.enraged = true;
+          e.enrageFxTimer = 1.15;
+          e.chargeState = undefined;
+          e.cryoBeams = undefined;
+          e.spiralActive = 0;
+          const phaseColor =
+            nextPhase === 2 ? this.c("magma") : nextPhase === 3 ? this.c("ice") : this.c("gold");
+          const phaseLabel =
+            this.save.language === "tr"
+              ? nextPhase === 2
+                ? "FAZ II: CEHENNEM!"
+                : nextPhase === 3
+                  ? "FAZ III: MUTLAK SIFIR!"
+                  : "FINAL FAZ: OMEGA!"
+              : nextPhase === 2
+                ? "PHASE II: INFERNO!"
+                : nextPhase === 3
+                  ? "PHASE III: ZERO!"
+                  : "FINAL PHASE: OMEGA!";
+          this.shake = Math.max(this.shake, 13);
+          this.audio.play("nova");
+          void hapticsService.impact("HEAVY");
+          this.shockwaves.push({
+            x: e.x,
+            y: e.y,
+            r: 16,
+            maxR: 260,
+            life: 0.6,
+            maxLife: 0.6,
+            color: phaseColor,
+            width: 7,
+          });
+          this.burst(e.x, e.y, phaseColor, 34);
+          this.spawnText(e.x, e.y - e.r - 16, phaseLabel, 1.15, true);
+        }
+      } else if (!e.enraged && e.hp <= e.max * 0.5) {
+        e.enraged = true;
+        e.enrageFxTimer = 1.15;
+        const rageColor = e.isFinal ? this.c("gold") : this.c("danger");
+        this.shake = Math.max(this.shake, e.isFinal ? 12 : 8);
+        this.audio.play("nova");
+        void hapticsService.impact("MEDIUM");
+        this.shockwaves.push({
+          x: e.x,
+          y: e.y,
+          r: 14,
+          maxR: e.isFinal ? 230 : 170,
+          life: 0.55,
+          maxLife: 0.55,
+          color: rageColor,
+          width: e.isFinal ? 6 : 5,
+        });
+        this.burst(e.x, e.y, rageColor, 28);
+        this.spawnText(
+          e.x,
+          e.y - e.r - 14,
+          this.save.language === "tr" ? "ÖFKE FAZI!" : "PHASE II!",
+          1.0,
+          true,
+        );
+      }
     }
     if (e.hp <= 0) {
       this.stats.kills++;
@@ -1283,7 +1489,10 @@ export class Arena {
         this.stats.bossKills++;
         this.slowMoTimer = 0.8;
         this.telegraphs = [];
+        this.cryoTraps = [];
         e.laserState = undefined;
+        e.chargeState = undefined;
+        e.cryoBeams = undefined;
         this.shockwaves.push({
           x: e.x,
           y: e.y,
@@ -1367,6 +1576,8 @@ export class Arena {
         this.bullets = [];
         this.puddles = [];
         this.telegraphs = [];
+        this.cryoTraps = [];
+        this.sporePods = [];
         for (const other of this.enemies) {
           if (other.id !== e.id && other.hp > 0) {
             other.hp = 0;
@@ -1714,6 +1925,18 @@ export class Arena {
               }
             }
           }
+          for (let spIdx = this.sporePods.length - 1; spIdx >= 0; spIdx--) {
+            const pod = this.sporePods[spIdx];
+            if (!pod) continue;
+            if (Math.hypot(pod.x - ox, pod.y - oy) < 28) {
+              pod.hp--;
+              this.burst(pod.x, pod.y, this.c("toxic"), 5);
+              if (pod.hp <= 0) {
+                this.sporePods.splice(spIdx, 1);
+                this.destroySporePod(pod, false);
+              }
+            }
+          }
           for (const b of this.bullets) {
             if (!b.hostile || b.life <= 0) continue;
             if (Math.hypot(b.x - ox, b.y - oy) < 16) {
@@ -1873,11 +2096,13 @@ export class Arena {
         ey = p.y - e.y,
         d = Math.max(1, Math.hypot(ex, ey));
       const targetAngle = Math.atan2(ey, ex);
-      if (e.kind === "aegis") {
+      if (e.kind === "aegis" || (e.kind === "boss" && e.miniArchetype === "aegis")) {
         // Limited rotation speed so flanking or dashing behind the front shield works cleanly
         const diff = Math.atan2(Math.sin(targetAngle - e.angle), Math.cos(targetAngle - e.angle));
-        const maxTurn = 1.45 * dt;
+        const maxTurn = (e.kind === "boss" ? 1.85 : 1.45) * dt;
         e.angle += Math.max(-maxTurn, Math.min(maxTurn, diff));
+      } else if (e.kind === "boss" && e.chargeState) {
+        e.angle = e.chargeState.angle;
       } else if (e.kind !== "stalker" || !e.stalkerState) {
         e.angle = targetAngle;
       }
@@ -1930,11 +2155,13 @@ export class Arena {
                 : e.kind === "brute"
                   ? 26
                   : e.kind === "boss"
-                    ? e.laserState
-                      ? 5
-                      : e.isFinal
-                        ? 24
-                        : 21
+                    ? e.laserState || e.cryoBeams || e.chargeState
+                      ? 4
+                      : e.miniArchetype === "stalker"
+                        ? 34
+                        : e.isFinal
+                          ? 24
+                          : 21
                     : 34;
       const speedCap =
         this.mode === "endless"
@@ -1995,6 +2222,63 @@ export class Arena {
             };
           }
         }
+      } else if (e.kind === "boss" && e.chargeState) {
+        if (frozen && !e.isActBoss) {
+          e.chargeState = undefined;
+        } else {
+          e.chargeState.timer -= dt;
+          if (e.chargeState.phase === "aim") {
+            if (e.chargeState.timer <= 0) {
+              e.chargeState.phase = "dash";
+              e.chargeState.timer = e.isActBoss ? 0.46 : 0.38;
+              this.audio.play("dash", 0.9);
+            }
+          } else {
+            const dashSpd = e.isActBoss ? 680 : 610;
+            e.x = Math.max(
+              e.r + 14,
+              Math.min(ARENA_WIDTH - e.r - 14, e.x + Math.cos(e.chargeState.angle) * dashSpd * dt),
+            );
+            e.y = Math.max(
+              e.r + 14,
+              Math.min(ARENA_HEIGHT - e.r - 14, e.y + Math.sin(e.chargeState.angle) * dashSpd * dt),
+            );
+            if (Math.random() < 0.75) {
+              this.spawnParticle(
+                e.x,
+                e.y,
+                -Math.cos(e.chargeState.angle) * 80,
+                -Math.sin(e.chargeState.angle) * 80,
+                0.24,
+                e.isActBoss ? this.c("gold") : this.c("crimson"),
+                4,
+              );
+            }
+            if (e.chargeState.timer <= 0) {
+              const impactColor = e.isActBoss ? this.c("danger") : this.c("crimson");
+              const blastR = e.isActBoss ? 155 : 105;
+              this.audio.play("boom");
+              this.shake = Math.max(this.shake, e.isActBoss ? 11 : 7);
+              this.burst(e.x, e.y, impactColor, e.isActBoss ? 28 : 16);
+              this.shockwaves.push({
+                x: e.x,
+                y: e.y,
+                r: 14,
+                maxR: blastR,
+                life: 0.42,
+                maxLife: 0.42,
+                color: impactColor,
+                width: e.isActBoss ? 5.5 : 4,
+              });
+              if (e.isActBoss && Math.hypot(p.x - e.x, p.y - e.y) < blastR * 0.85) {
+                this.hurt(26 * (0.75 + Math.min(2.4, this.diffCfg.enemyScale) * 0.25));
+              }
+              e.chargeState = undefined;
+              e.chargeTimer = e.hivePhase === 4 ? 4.4 : 5.4;
+              e.miniSkillTimer = 3.2;
+            }
+          }
+        }
       } else if (e.kind !== "drone" || d > 200) {
         e.x += (ex / d) * moveSpeed * dt;
         e.y += (ey / d) * moveSpeed * dt;
@@ -2036,7 +2320,7 @@ export class Arena {
         );
       }
 
-      // Boss Telegraphed Red Danger Zones
+      // Boss Telegraphed Attacks & Biome Signature Skills
       if (e.kind === "boss" && !frozen) {
         e.aoeTimer = (e.aoeTimer ?? 4.2) - dt;
         if (e.aoeTimer <= 0) {
@@ -2057,8 +2341,226 @@ export class Arena {
           }
         }
 
-        // Wave 10 Act Final Boss Phase 2 Sweeping Laser (< 50% HP)
-        if (e.isActBoss && e.hp <= e.max * 0.5) {
+        // Wave-5 Mini-Boss Biome Specializations
+        if (!e.isFinal && e.miniArchetype) {
+          if (e.miniArchetype === "creeper") {
+            if (e.miniFuse !== undefined) {
+              e.miniFuse -= dt;
+              if (e.miniFuse <= 0) {
+                e.miniFuse = undefined;
+                e.miniSkillTimer = 4.6;
+                this.audio.play("boom");
+                this.shake = Math.max(this.shake, 9);
+                this.burst(e.x, e.y, this.c("magma"), 30);
+                this.shockwaves.push({
+                  x: e.x,
+                  y: e.y,
+                  r: 14,
+                  maxR: 155,
+                  life: 0.42,
+                  maxLife: 0.42,
+                  color: this.c("magma"),
+                  width: 5,
+                });
+                if (d < 140) {
+                  this.hurt(24 * (0.75 + dmgScale * 0.25));
+                }
+                for (let k = 0; k < 10; k++) {
+                  const fa = (k * Math.PI * 2) / 10;
+                  this.bullets.push({
+                    x: e.x,
+                    y: e.y,
+                    vx: Math.cos(fa) * 175,
+                    vy: Math.sin(fa) * 175,
+                    life: 4.5,
+                    hostile: true,
+                    style: "fire",
+                    damage: 18 * (0.75 + dmgScale * 0.25),
+                    hit: new Set(),
+                  });
+                }
+              }
+            } else {
+              e.miniSkillTimer = (e.miniSkillTimer ?? 3.5) - dt;
+              if (e.miniSkillTimer <= 0 && d < 280) {
+                e.miniFuse = 1.05;
+              }
+            }
+          } else if (e.miniArchetype === "stalker" && !e.chargeState) {
+            e.miniSkillTimer = (e.miniSkillTimer ?? 3.0) - dt;
+            if (e.miniSkillTimer <= 0 && d < 320 && d > 65) {
+              const aimA = Math.atan2(ey, ex);
+              e.chargeState = {
+                phase: "aim",
+                timer: 0.9,
+                angle: aimA,
+                tx: Math.max(54, Math.min(ARENA_WIDTH - 54, e.x + Math.cos(aimA) * 265)),
+                ty: Math.max(54, Math.min(ARENA_HEIGHT - 54, e.y + Math.sin(aimA) * 265)),
+              };
+            }
+          } else if (e.miniArchetype === "acid") {
+            e.miniSkillTimer = (e.miniSkillTimer ?? 3.2) - dt;
+            if (e.miniSkillTimer <= 0) {
+              e.miniSkillTimer = 3.6;
+              this.spawnPuddle(e.x, e.y, 44, "acid", 5.0);
+              for (let k = -2; k <= 2; k++) {
+                const aa = e.angle + k * 0.22;
+                this.bullets.push({
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(aa) * 155,
+                  vy: Math.sin(aa) * 155,
+                  life: 4.5,
+                  hostile: true,
+                  style: "acid",
+                  damage: 16 * (0.75 + dmgScale * 0.25),
+                  hit: new Set(),
+                });
+              }
+            }
+          }
+        }
+
+        // Act Final Boss Biome Signature Mechanics (Chapters 10, 20, 30, 40, 50)
+        if (e.isActBoss) {
+          const phase = e.hivePhase ?? 1;
+          const useCharge =
+            trait === "standard" || (trait === "crimson" && (phase === 1 || phase === 4));
+          const useInferno =
+            trait === "fire" || (trait === "crimson" && (phase === 2 || phase === 4));
+          const useCryo = trait === "ice" || (trait === "crimson" && phase === 3);
+          const usePlague = trait === "acid" || (trait === "crimson" && phase === 4);
+
+          if (useCharge && !e.chargeState && !e.cryoBeams && !e.laserState) {
+            e.chargeTimer = (e.chargeTimer ?? 4.0) - dt;
+            if (e.chargeTimer <= 0) {
+              const aimA = Math.atan2(ey, ex);
+              e.chargeState = {
+                phase: "aim",
+                timer: 1.0,
+                angle: aimA,
+                tx: Math.max(64, Math.min(ARENA_WIDTH - 64, e.x + Math.cos(aimA) * 320)),
+                ty: Math.max(70, Math.min(ARENA_HEIGHT - 70, e.y + Math.sin(aimA) * 320)),
+              };
+            }
+          }
+
+          if (useInferno) {
+            if ((e.spiralActive ?? 0) > 0) {
+              e.spiralActive = Math.max(0, (e.spiralActive ?? 0) - dt);
+              e.spiralTick = (e.spiralTick ?? 0) - dt;
+              if (e.spiralTick <= 0) {
+                e.spiralTick = 0.19;
+                e.spiralAngle = (e.spiralAngle ?? 0) + 0.36;
+                const arms = 3;
+                const spiralDmg = (18 + (this.biome - 1) * 2) * (0.75 + dmgScale * 0.25);
+                for (let s = 0; s < arms; s++) {
+                  const sa = e.spiralAngle + (s * Math.PI * 2) / arms;
+                  this.bullets.push({
+                    x: e.x + Math.cos(sa) * 24,
+                    y: e.y + Math.sin(sa) * 24,
+                    vx: Math.cos(sa) * 165,
+                    vy: Math.sin(sa) * 165,
+                    life: 4.5,
+                    hostile: true,
+                    style: "fire",
+                    damage: spiralDmg,
+                    hit: new Set(),
+                  });
+                }
+              }
+            } else {
+              e.spiralTimer = (e.spiralTimer ?? 3.2) - dt;
+              if (e.spiralTimer <= 0) {
+                e.spiralActive = 2.0;
+                e.spiralTick = 0;
+                e.spiralTimer = trait === "crimson" ? 4.4 : 3.6;
+              }
+            }
+
+            e.lavaTimer = (e.lavaTimer ?? 3.2) - dt;
+            if (e.lavaTimer <= 0) {
+              e.lavaTimer = 3.6;
+              const px = Math.max(60, Math.min(ARENA_WIDTH - 60, p.x + (Math.random() - 0.5) * 90));
+              const py = Math.max(
+                70,
+                Math.min(ARENA_HEIGHT - 70, p.y + (Math.random() - 0.5) * 90),
+              );
+              this.spawnPuddle(px, py, 44, "lava", 3.0);
+              this.spawnPuddle(e.x, e.y, 46, "lava", 3.0);
+            }
+          }
+
+          if (useCryo) {
+            if (!e.cryoBeams) {
+              e.cryoTimer = (e.cryoTimer ?? 3.4) - dt;
+              if (e.cryoTimer <= 0) {
+                const base = Math.atan2(ey, ex);
+                e.cryoBeams = {
+                  phase: "aim",
+                  baseAngle: base,
+                  timer: 1.05,
+                  angles: [base - 0.36, base, base + 0.36],
+                };
+                // Also spawn a Shrinking Ice Trap centered on the player
+                this.cryoTraps.push({
+                  x: Math.max(96, Math.min(ARENA_WIDTH - 96, p.x)),
+                  y: Math.max(96, Math.min(ARENA_HEIGHT - 96, p.y)),
+                  r: 92,
+                  elapsed: 0,
+                  delay: 1.85,
+                  damage: 26 * (0.75 + dmgScale * 0.25),
+                });
+              }
+            } else {
+              e.cryoBeams.timer -= dt;
+              if (e.cryoBeams.phase === "aim") {
+                if (e.cryoBeams.timer <= 0) {
+                  e.cryoBeams.phase = "fire";
+                  e.cryoBeams.timer = 1.35;
+                  this.audio.play("nova");
+                }
+              } else {
+                const beamLen = 520;
+                for (let idx = 0; idx < e.cryoBeams.angles.length; idx++) {
+                  const ba = (e.cryoBeams.angles[idx] ?? 0) + (idx - 1) * 0.14 * dt;
+                  e.cryoBeams.angles[idx] = ba;
+                  const bx = e.x + Math.cos(ba) * beamLen;
+                  const by = e.y + Math.sin(ba) * beamLen;
+                  if (pointToSegmentDistance(p.x, p.y, e.x, e.y, bx, by) < 18) {
+                    this.slowTimer = Math.max(this.slowTimer, 2.0);
+                    this.hurt(24 * (0.75 + dmgScale * 0.25));
+                  }
+                }
+                if (e.cryoBeams.timer <= 0) {
+                  e.cryoBeams = undefined;
+                  e.cryoTimer = 4.2;
+                }
+              }
+            }
+          }
+
+          if (usePlague) {
+            e.sporeTimer = (e.sporeTimer ?? 2.8) - dt;
+            if (e.sporeTimer <= 0) {
+              e.sporeTimer = trait === "crimson" ? 4.8 : 4.2;
+              this.spawnSporePod(e.x, e.y);
+              if (trait === "acid" && this.sporePods.length < 3) {
+                this.spawnSporePod(p.x, p.y);
+              }
+            }
+          }
+        }
+
+        // Wave 10 Act Final Boss Sweeping Laser (< 50% HP for Act I, II, IV & Act V Phase 4)
+        const allowSweepLaser =
+          e.isActBoss &&
+          e.hp <= e.max * 0.5 &&
+          trait !== "ice" &&
+          (trait !== "crimson" || (e.hivePhase ?? 1) === 4) &&
+          !e.chargeState &&
+          !e.cryoBeams;
+        if (allowSweepLaser) {
           if (!e.laserState) {
             e.laserTimer = (e.laserTimer ?? 5.0) - dt;
             if (e.laserTimer <= 0) {
@@ -2104,60 +2606,84 @@ export class Arena {
         }
       }
 
-      const baseFireInterval = e.isFinal
-        ? 2.4
-        : e.kind === "boss"
-          ? 3.0
-          : trait === "crimson"
-            ? 2.6
-            : 3.2;
+      const baseFireInterval =
+        e.kind === "boss" && e.miniArchetype === "drone"
+          ? 1.75
+          : e.isFinal
+            ? 2.4
+            : e.kind === "boss"
+              ? 3.0
+              : trait === "crimson"
+                ? 2.6
+                : 3.2;
       const fireInterval =
         e.kind === "boss" && e.enraged ? baseFireInterval * 0.85 : baseFireInterval;
       if ((e.kind === "drone" || e.kind === "boss") && !frozen && e.timer > fireInterval) {
         e.timer = 0;
-        const count = e.isFinal ? 12 : e.kind === "boss" ? 8 : trait === "crimson" ? 3 : 1;
-        for (let j = 0; j < count; j++) {
-          const a =
-            e.kind === "boss"
-              ? e.angle + (j * Math.PI * 2) / count
-              : trait === "crimson"
-                ? e.angle + (j - 1) * 0.24
-                : e.angle;
-          let style: BulletStyle = "hostile";
-          let slow = false;
-          let dmg =
-            (14 + (this.biome - 1) * 2.5 + ((this.chapter - 1) % 10) * 0.25) *
-            (0.75 + dmgScale * 0.25);
-          let bulletSpeed = 135;
-
-          if (trait === "fire") {
-            style = "fire";
-            dmg += 3;
-            bulletSpeed = 160;
-          } else if (trait === "ice") {
-            style = "ice";
-            slow = true;
-            bulletSpeed = 145;
-          } else if (trait === "acid") {
-            style = "acid";
-          } else if (trait === "crimson") {
-            style = j % 2 === 0 ? "fire" : "ice";
-            slow = style === "ice";
-            bulletSpeed = 165;
+        if (e.kind === "boss" && e.miniArchetype === "drone") {
+          // Giant Twin-Laser Drone: twin parallel cryo-laser streams
+          const perpX = -Math.sin(e.angle) * 14;
+          const perpY = Math.cos(e.angle) * 14;
+          const twinDmg = 18 * (0.75 + dmgScale * 0.25);
+          for (const side of [-1, 1]) {
+            this.bullets.push({
+              x: e.x + perpX * side + Math.cos(e.angle) * 18,
+              y: e.y + perpY * side + Math.sin(e.angle) * 18,
+              vx: Math.cos(e.angle) * 235,
+              vy: Math.sin(e.angle) * 235,
+              life: 4.5,
+              hostile: true,
+              style: "ice",
+              damage: twinDmg,
+              slow: true,
+              hit: new Set(),
+            });
           }
+        } else {
+          const count = e.isFinal ? 12 : e.kind === "boss" ? 8 : trait === "crimson" ? 3 : 1;
+          for (let j = 0; j < count; j++) {
+            const a =
+              e.kind === "boss"
+                ? e.angle + (j * Math.PI * 2) / count
+                : trait === "crimson"
+                  ? e.angle + (j - 1) * 0.24
+                  : e.angle;
+            let style: BulletStyle = "hostile";
+            let slow = false;
+            let dmg =
+              (14 + (this.biome - 1) * 2.5 + ((this.chapter - 1) % 10) * 0.25) *
+              (0.75 + dmgScale * 0.25);
+            let bulletSpeed = 135;
 
-          this.bullets.push({
-            x: e.x,
-            y: e.y,
-            vx: Math.cos(a) * bulletSpeed,
-            vy: Math.sin(a) * bulletSpeed,
-            life: 5,
-            hostile: true,
-            style,
-            damage: dmg,
-            slow,
-            hit: new Set(),
-          });
+            if (trait === "fire") {
+              style = "fire";
+              dmg += 3;
+              bulletSpeed = 160;
+            } else if (trait === "ice") {
+              style = "ice";
+              slow = true;
+              bulletSpeed = 145;
+            } else if (trait === "acid") {
+              style = "acid";
+            } else if (trait === "crimson") {
+              style = j % 2 === 0 ? "fire" : "ice";
+              slow = style === "ice";
+              bulletSpeed = 165;
+            }
+
+            this.bullets.push({
+              x: e.x,
+              y: e.y,
+              vx: Math.cos(a) * bulletSpeed,
+              vy: Math.sin(a) * bulletSpeed,
+              life: 5,
+              hostile: true,
+              style,
+              damage: dmg,
+              slow,
+              hit: new Set(),
+            });
+          }
         }
         if (trait === "acid" && e.kind === "boss") {
           this.spawnPuddle(e.x, e.y, 44);
@@ -2201,8 +2727,44 @@ export class Arena {
     }
     compactInPlace(this.telegraphs, (tz) => tz.elapsed < tz.delay);
 
+    // Update Act III / Act V Shrinking Ice Traps
+    for (const trap of this.cryoTraps) {
+      trap.elapsed += dt;
+      if (trap.elapsed >= trap.delay) {
+        this.audio.play("nova");
+        this.shake = Math.max(this.shake, 8);
+        this.burst(trap.x, trap.y, this.c("ice"), 24);
+        this.shockwaves.push({
+          x: trap.x,
+          y: trap.y,
+          r: 10,
+          maxR: trap.r,
+          life: 0.38,
+          maxLife: 0.38,
+          color: this.c("ice"),
+          width: 4.5,
+        });
+        if (Math.hypot(p.x - trap.x, p.y - trap.y) < trap.r + 6) {
+          this.slowTimer = Math.max(this.slowTimer, 2.5);
+          this.hurt(trap.damage);
+        }
+      }
+    }
+    compactInPlace(this.cryoTraps, (tr) => tr.elapsed < tr.delay);
+
+    // Update Act IV / Act V Spore Pods (hatch after 3s unless destroyed)
+    for (let i = this.sporePods.length - 1; i >= 0; i--) {
+      const pod = this.sporePods[i]!;
+      pod.timer -= dt;
+      if (pod.timer <= 0) {
+        this.sporePods.splice(i, 1);
+        this.destroySporePod(pod, true);
+      }
+    }
+
     for (const puddle of this.puddles) {
       puddle.life -= dt;
+      const isLava = puddle.kind === "lava";
       if (Math.random() < 0.08) {
         this.spawnParticle(
           puddle.x + (Math.random() - 0.5) * puddle.r * 1.2,
@@ -2210,13 +2772,13 @@ export class Arena {
           (Math.random() - 0.5) * 14,
           -18 - Math.random() * 14,
           0.35,
-          this.c("toxic"),
+          this.c(isLava ? "gold" : "toxic"),
           3,
         );
       }
       if (Math.hypot(p.x - puddle.x, p.y - puddle.y) < puddle.r + 8 && this.acidTick <= 0) {
         this.acidTick = 0.65;
-        this.hurt(9 * (0.75 + this.diffCfg.enemyScale * 0.25), true);
+        this.hurt((isLava ? 12 : 9) * (0.75 + this.diffCfg.enemyScale * 0.25), true);
       }
     }
     compactInPlace(this.puddles, (pd) => pd.life > 0);
@@ -2249,14 +2811,34 @@ export class Arena {
           }
           continue;
         }
+        let hitPod = false;
+        for (let spIdx = this.sporePods.length - 1; spIdx >= 0; spIdx--) {
+          const pod = this.sporePods[spIdx]!;
+          if (Math.hypot(b.x - pod.x, b.y - pod.y) < 24) {
+            pod.hp--;
+            this.directionalBurst(b.x, b.y, Math.atan2(-b.vy, -b.vx), this.c("toxic"), 5);
+            if (!this.piercing && !b.piercing) {
+              b.life = 0;
+              hitPod = true;
+            }
+            if (pod.hp <= 0) {
+              this.sporePods.splice(spIdx, 1);
+              this.destroySporePod(pod, false);
+            }
+            break;
+          }
+        }
+        if (hitPod) continue;
         for (const e of this.enemies) {
           if (e.hp <= 0 || b.hit.has(e.id) || b.life <= 0) continue;
           if (Math.hypot(b.x - e.x, b.y - e.y) < e.r + 5) {
             b.hit.add(e.id);
             const isPiercing = this.piercing || Boolean(b.piercing);
             const incomingFrom = Math.atan2(-b.vy, -b.vx);
+            const hasFrontShield =
+              e.kind === "aegis" || (e.kind === "boss" && e.miniArchetype === "aegis");
             const blockedFront =
-              e.kind === "aegis" && !isPiercing && isFrontShieldHit(e.angle, incomingFrom);
+              hasFrontShield && !isPiercing && isFrontShieldHit(e.angle, incomingFrom);
             const hitDamage = blockedFront ? b.damage * 0.5 : b.damage;
             if (blockedFront) {
               e.shieldFlash = 0.14;
@@ -3678,10 +4260,8 @@ export class Arena {
       c.globalAlpha = shieldAlpha;
       c.lineWidth = flash ? 5 : 3.5;
       c.stroke();
-    } else {
-      const boss = e.kind === "boss";
-      const f = e.isActBoss ? 2.65 : e.isFinal ? 2.25 : boss ? 2.0 : 1;
-      c.scale(f, f);
+    } else if (e.kind !== "boss") {
+      // Standard Brute silhouette
       const coreColor =
         trait === "ice"
           ? this.c("ice")
@@ -3722,7 +4302,7 @@ export class Arena {
           [-16, -8],
         ],
         this.c("metal-dark"),
-        e.isFinal ? coreColor : this.c("metal-light"),
+        this.c("metal-light"),
       );
       this.path(
         [
@@ -3749,14 +4329,494 @@ export class Arena {
         this.c("metal"),
         this.c("metal-light"),
       );
-      const eyeColor = e.isFinal ? this.c("gold") : this.c("danger");
-      const eyeAlpha = c.globalAlpha;
-      c.fillStyle = eyeColor;
-      c.globalAlpha = eyeAlpha * 0.28;
-      c.fillRect(-8, -15, 16, 5);
-      c.globalAlpha = eyeAlpha;
+      c.fillStyle = this.c("danger");
       c.fillRect(-6, -14, 12, 3);
-      if (boss) {
+    } else if (!e.isFinal && e.miniArchetype) {
+      // Wave-5 Mini-Bosses (scaled 2.0x)
+      c.scale(2.0, 2.0);
+      const arch = e.miniArchetype;
+      if (arch === "aegis") {
+        // Biome 1: Giant Aegis Shielded
+        this.path(
+          [
+            [-17, -15],
+            [17, -15],
+            [21, -2],
+            [15, 17],
+            [-15, 17],
+            [-21, -2],
+          ],
+          this.c("metal-dark"),
+          this.c("metal-light"),
+        );
+        this.path(
+          [
+            [-10, -11],
+            [10, -11],
+            [12, 8],
+            [-12, 8],
+          ],
+          this.c("metal"),
+          this.c("ice"),
+        );
+        c.fillStyle = this.c("ice");
+        c.fillRect(-8, -15, 16, 4);
+        const flash = (e.shieldFlash ?? 0) > 0;
+        const shieldAlpha = c.globalAlpha;
+        c.strokeStyle = flash ? this.c("text") : this.c("ice");
+        c.beginPath();
+        c.arc(0, 0, 25, -Math.PI / 2 - 1.05, -Math.PI / 2 + 1.05);
+        c.globalAlpha = shieldAlpha * 0.3;
+        c.lineWidth = flash ? 8 : 6;
+        c.stroke();
+        c.globalAlpha = shieldAlpha;
+        c.lineWidth = flash ? 4 : 2.6;
+        c.stroke();
+      } else if (arch === "creeper") {
+        // Biome 2: Giant Volatile Creeper
+        const blink = e.miniFuse !== undefined && Math.floor(this.time * 20) % 2 === 0;
+        if (e.miniFuse !== undefined) {
+          c.strokeStyle = this.c("danger");
+          c.lineWidth = 1.6;
+          c.globalAlpha = 0.7;
+          c.beginPath();
+          c.arc(0, 0, 24 + (1.05 - e.miniFuse) * 32, 0, Math.PI * 2);
+          c.stroke();
+          c.globalAlpha = 1;
+        }
+        c.strokeStyle = this.c("magma");
+        c.lineWidth = 2.2;
+        for (const side of [-1, 1]) {
+          for (let k = -1; k <= 1; k++) {
+            c.beginPath();
+            c.moveTo(side * 8, k * 6);
+            c.lineTo(side * 20, k * 10 - 2);
+            c.stroke();
+          }
+        }
+        this.path(
+          [
+            [0, -18],
+            [14, -7],
+            [16, 8],
+            [0, 17],
+            [-16, 8],
+            [-14, -7],
+          ],
+          this.c("metal-dark"),
+          this.c("magma"),
+        );
+        c.fillStyle = blink ? this.c("text") : this.c("gold");
+        c.beginPath();
+        c.arc(0, 1, e.miniFuse !== undefined ? 7.5 : 5.5, 0, Math.PI * 2);
+        c.fill();
+      } else if (arch === "drone") {
+        // Biome 3: Giant Twin-Laser Drone
+        c.save();
+        c.rotate(this.time * 1.4);
+        c.strokeStyle = this.c("ice");
+        c.lineWidth = 2;
+        c.beginPath();
+        c.ellipse(0, 0, 24, 11, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.rotate(-this.time * 2.8);
+        c.beginPath();
+        c.ellipse(0, 0, 20, 9, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.restore();
+        for (const side of [-1, 1]) {
+          c.fillStyle = this.c("metal-light");
+          c.fillRect(side * 7 - 2, -21, 4, 14);
+          c.fillStyle = this.c("ice");
+          c.fillRect(side * 7 - 1.5, -22, 3, 4);
+        }
+        this.path(
+          [
+            [-14, -6],
+            [-7, -14],
+            [7, -14],
+            [14, -6],
+            [10, 12],
+            [-10, 12],
+          ],
+          this.c("metal"),
+          this.c("ice"),
+        );
+        c.fillStyle = this.c("ice");
+        c.beginPath();
+        c.arc(0, -1, 5, 0, Math.PI * 2);
+        c.fill();
+      } else if (arch === "acid") {
+        // Biome 4: Giant Acid Harvester
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * 10, -8],
+              [side * 23, -18],
+              [side * 19, 2],
+              [side * 11, 4],
+            ],
+            this.c("metal-light"),
+            this.c("toxic"),
+          );
+          c.fillStyle = this.c("toxic");
+          c.beginPath();
+          c.arc(side * 12, 8, 6, 0, Math.PI * 2);
+          c.fill();
+        }
+        this.path(
+          [
+            [0, -18],
+            [12, -8],
+            [13, 12],
+            [0, 18],
+            [-13, 12],
+            [-12, -8],
+          ],
+          this.c("metal-dark"),
+          this.c("toxic"),
+        );
+        c.fillStyle = this.c("energy");
+        c.beginPath();
+        c.arc(0, -2, 5.5, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        // Biome 5: Giant Swift Stalker
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * 5, -16],
+              [side * 22, 2],
+              [side * 14, 16],
+              [side * 4, 7],
+            ],
+            this.c("metal"),
+            this.c("crimson"),
+          );
+        }
+        this.path(
+          [
+            [0, -21],
+            [9, -5],
+            [7, 15],
+            [0, 19],
+            [-7, 15],
+            [-9, -5],
+          ],
+          this.c("metal-dark"),
+          e.chargeState ? this.c("gold") : this.c("crimson"),
+        );
+        c.fillStyle = e.chargeState ? this.c("gold") : this.c("crimson");
+        c.fillRect(-4, -12, 8, 4);
+      }
+    } else {
+      // Chapter Final Boss / 5 Act Final Bosses
+      const f = e.isActBoss ? 2.65 : 2.25;
+      c.scale(f, f);
+      const coreColor =
+        trait === "ice"
+          ? this.c("ice")
+          : trait === "acid"
+            ? this.c("toxic")
+            : trait === "crimson"
+              ? this.c("crimson")
+              : trait === "fire"
+                ? this.c("magma")
+                : this.c("energy");
+
+      if (e.isActBoss && trait === "standard") {
+        // Act I: Cyber-Behemoth MK-I (Dual Shoulder Rocket Pods)
+        for (const side of [-1, 1]) {
+          c.fillStyle = this.c("metal-dark");
+          c.strokeStyle = this.c("energy");
+          c.lineWidth = 1.5;
+          c.fillRect(side * 19 - 5, -15, 10, 18);
+          c.strokeRect(side * 19 - 5, -15, 10, 18);
+          c.fillStyle = this.c("danger");
+          for (let cell = 0; cell < 3; cell++) {
+            c.fillRect(side * 19 - 3, -12 + cell * 5, 6, 3);
+          }
+        }
+        this.path(
+          [
+            [-14, -18],
+            [14, -18],
+            [18, -6],
+            [14, 17],
+            [-14, 17],
+            [-18, -6],
+          ],
+          this.c("metal-dark"),
+          this.c("energy"),
+        );
+        this.path(
+          [
+            [-8, -11],
+            [8, -11],
+            [10, 8],
+            [-10, 8],
+          ],
+          this.c("metal"),
+          this.c("metal-light"),
+        );
+        c.fillStyle = e.chargeState ? this.c("danger") : this.c("energy");
+        c.beginPath();
+        c.arc(0, -1, 5.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = this.c("danger");
+        c.fillRect(-7, -16, 14, 3);
+      } else if (e.isActBoss && trait === "fire") {
+        // Act II: Inferno Colossus (Rotating Molten Core Ring)
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * 12, -15],
+              [side * 24, -10],
+              [side * 22, 10],
+              [side * 11, 14],
+            ],
+            this.c("metal-dark"),
+            this.c("magma"),
+          );
+        }
+        this.path(
+          [
+            [0, -20],
+            [15, -10],
+            [15, 11],
+            [0, 19],
+            [-15, 11],
+            [-15, -10],
+          ],
+          this.c("metal-dark"),
+          this.c("gold"),
+        );
+        c.save();
+        c.rotate(this.time * 2.1);
+        c.strokeStyle = this.c("magma");
+        c.lineWidth = 2.4;
+        c.beginPath();
+        c.arc(0, 0, 11, 0, Math.PI * 2);
+        c.stroke();
+        c.fillStyle = this.c("gold");
+        for (let k = 0; k < 4; k++) {
+          const ka = (k * Math.PI) / 2;
+          c.fillRect(Math.cos(ka) * 10 - 2, Math.sin(ka) * 10 - 2, 4, 4);
+        }
+        c.restore();
+        c.fillStyle = this.c("gold");
+        c.beginPath();
+        c.arc(0, 0, 5, 0, Math.PI * 2);
+        c.fill();
+      } else if (e.isActBoss && trait === "ice") {
+        // Act III: Absolute Zero Mech (Hexagonal Ice Crystal + 3 Orbiting Crystal Shields)
+        c.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI) / 3 - Math.PI / 6;
+          const vx = Math.cos(a) * 17;
+          const vy = Math.sin(a) * 17;
+          if (k === 0) c.moveTo(vx, vy);
+          else c.lineTo(vx, vy);
+        }
+        c.closePath();
+        c.fillStyle = this.c("metal-dark");
+        c.fill();
+        c.strokeStyle = this.c("ice");
+        c.lineWidth = 1.8;
+        c.stroke();
+        this.path(
+          [
+            [0, -11],
+            [9, 0],
+            [0, 11],
+            [-9, 0],
+          ],
+          this.c("ice"),
+          this.c("text"),
+        );
+        // 3 orbiting crystal shield plates
+        for (let s = 0; s < 3; s++) {
+          const sa = this.time * 1.6 + (s * Math.PI * 2) / 3;
+          c.save();
+          c.rotate(sa);
+          this.path(
+            [
+              [-5, -25],
+              [5, -25],
+              [8, -21],
+              [-8, -21],
+            ],
+            this.c("ice"),
+            this.c("text"),
+          );
+          c.restore();
+        }
+      } else if (e.isActBoss && trait === "acid") {
+        // Act IV: Plague Queen (Articulated Tentacles + Pulsing Spore Sacs)
+        c.strokeStyle = this.c("toxic");
+        c.lineWidth = 2.4;
+        for (const side of [-1, 1]) {
+          for (let t = 0; t < 2; t++) {
+            const wave = Math.sin(this.time * 4.5 + t * 1.8 + side) * 4;
+            c.beginPath();
+            c.moveTo(side * 10, -2 + t * 8);
+            c.quadraticCurveTo(side * 19, 3 + t * 9 + wave, side * 24, 12 + t * 7 - wave);
+            c.stroke();
+          }
+          const sacR = 4.5 + Math.sin(this.time * 5 + side) * 0.9;
+          c.fillStyle = this.c("toxic");
+          c.beginPath();
+          c.arc(side * 12, 8, sacR, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = this.c("energy");
+          c.beginPath();
+          c.arc(side * 12, 8, sacR * 0.45, 0, Math.PI * 2);
+          c.fill();
+        }
+        this.path(
+          [
+            [0, -20],
+            [13, -9],
+            [11, 15],
+            [0, 19],
+            [-11, 15],
+            [-13, -9],
+          ],
+          this.c("metal-dark"),
+          this.c("toxic"),
+        );
+        c.fillStyle = this.c("energy");
+        c.fillRect(-5, -13, 10, 4);
+      } else if (e.isActBoss && trait === "crimson") {
+        // Act V: Omega Hive Nexus (Gold-Crimson Crown + Counter-Rotating Energy Rings)
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * 8, -14],
+              [side * 24, -4],
+              [side * 20, 14],
+              [side * 9, 10],
+            ],
+            this.c("metal-dark"),
+            this.c("crimson"),
+          );
+        }
+        // Counter-rotating energy rings
+        c.save();
+        c.rotate(this.time * 1.7);
+        c.strokeStyle = this.c("crimson");
+        c.lineWidth = 2;
+        c.setLineDash([8, 5]);
+        c.beginPath();
+        c.arc(0, 0, 22, 0, Math.PI * 2);
+        c.stroke();
+        c.rotate(-this.time * 3.4);
+        c.strokeStyle = this.c("gold");
+        c.setLineDash([6, 6]);
+        c.beginPath();
+        c.arc(0, 0, 18, 0, Math.PI * 2);
+        c.stroke();
+        c.setLineDash([]);
+        c.restore();
+        // Core & Gold-Crimson Crown Crest
+        this.path(
+          [
+            [0, -22],
+            [12, -10],
+            [14, 8],
+            [0, 18],
+            [-14, 8],
+            [-12, -10],
+          ],
+          this.c("metal-dark"),
+          this.c("gold"),
+        );
+        this.path(
+          [
+            [-11, -14],
+            [-6, -24],
+            [0, -18],
+            [6, -24],
+            [11, -14],
+          ],
+          this.c("gold"),
+          this.c("crimson"),
+        );
+        c.fillStyle = this.c("crimson");
+        c.beginPath();
+        c.arc(0, 0, 5.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = this.c("gold");
+        c.beginPath();
+        c.arc(0, 0, 2.5, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        // Intermediate Chapter Final Bosses (1..9, 11..19, etc.)
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * 8, 9],
+              [side * 19, 8],
+              [side * 19, 21],
+              [side * 7, 21],
+            ],
+            this.c("metal-dark"),
+            this.c("metal"),
+          );
+          this.path(
+            [
+              [side * 10, -14],
+              [side * 23, -9],
+              [side * 25, 8],
+              [side * 12, 11],
+            ],
+            this.c("metal"),
+            this.c("metal-light"),
+          );
+        }
+        this.path(
+          [
+            [-12, -17],
+            [12, -17],
+            [16, -8],
+            [12, 15],
+            [-12, 15],
+            [-16, -8],
+          ],
+          this.c("metal-dark"),
+          coreColor,
+        );
+        this.path(
+          [
+            [-9, -10],
+            [-2, -3],
+            [-5, 3],
+            [2, 8],
+            [5, 15],
+            [8, 0],
+            [2, -5],
+            [4, -13],
+          ],
+          coreColor,
+        );
+        this.path(
+          [
+            [-8, -20],
+            [8, -20],
+            [10, -12],
+            [5, -6],
+            [-5, -6],
+            [-10, -12],
+          ],
+          this.c("metal"),
+          this.c("metal-light"),
+        );
+        const eyeAlpha = c.globalAlpha;
+        c.fillStyle = this.c("gold");
+        c.globalAlpha = eyeAlpha * 0.28;
+        c.fillRect(-8, -15, 16, 5);
+        c.globalAlpha = eyeAlpha;
+        c.fillRect(-6, -14, 12, 3);
         for (const side of [-1, 1]) {
           c.fillStyle = this.c("metal-light");
           c.fillRect(side * 18 - 3, -26, 6, 21);
@@ -3768,6 +4828,64 @@ export class Arena {
         c.strokeRect(13, -8, 9, 16);
       }
     }
+
+    // Biome-specific vector body accents on normal enemies (no shadowBlur)
+    if (e.kind !== "boss" && trait !== "standard") {
+      const sideOffset = e.r * 0.72;
+      if (trait === "fire") {
+        // Magma shoulder spikes
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * sideOffset, -4],
+              [side * (sideOffset + 6), -8],
+              [side * (sideOffset + 2), 3],
+            ],
+            this.c("magma"),
+            this.c("gold"),
+          );
+        }
+      } else if (trait === "ice") {
+        // Angular crystal armor plates
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * (sideOffset - 1), -7],
+              [side * (sideOffset + 5), -2],
+              [side * (sideOffset + 3), 6],
+              [side * (sideOffset - 2), 3],
+            ],
+            this.c("ice"),
+            this.c("text"),
+          );
+        }
+      } else if (trait === "acid") {
+        // Glowing toxic acid sacs
+        for (const side of [-1, 1]) {
+          c.fillStyle = this.c("toxic");
+          c.beginPath();
+          c.arc(side * (sideOffset + 1), 2, 3.6, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = this.c("energy");
+          c.fillRect(side * (sideOffset + 1) - 1, 1, 2, 2);
+        }
+      } else if (trait === "crimson") {
+        // Swept crimson hive fins
+        for (const side of [-1, 1]) {
+          this.path(
+            [
+              [side * (sideOffset - 2), -5],
+              [side * (sideOffset + 7), 4],
+              [side * (sideOffset + 2), 9],
+              [side * (sideOffset - 2), 4],
+            ],
+            this.c("crimson"),
+            this.c("gold"),
+          );
+        }
+      }
+    }
+
     if ((e.burnTimer ?? 0) > 0) {
       c.strokeStyle = this.c("magma");
       c.fillStyle = this.c("magma");
@@ -3810,6 +4928,48 @@ export class Arena {
         c.stroke();
       }
       c.restore();
+    }
+    if (e.kind === "boss" && !e.isFinal && e.hp > 0) {
+      const barW = Math.max(82, e.r * 2.15);
+      const barH = 7;
+      const bx = e.x - barW / 2 + 5;
+      const by = Math.max(18, e.y - e.r - 18);
+      const pct = Math.max(0, Math.min(1, e.hp / Math.max(1, e.max)));
+
+      // Small boss crown/skull badge directly left of the Mini Boss health bar
+      const iconX = bx - 9;
+      const iconY = by + barH / 2;
+      c.fillStyle = this.c("ink");
+      c.fillRect(iconX - 5, iconY - 5, 10, 10);
+      c.strokeStyle = this.c("danger");
+      c.lineWidth = 1;
+      c.strokeRect(iconX - 5, iconY - 5, 10, 10);
+      this.path(
+        [
+          [iconX - 3.5, iconY + 2.5],
+          [iconX - 3.5, iconY - 2],
+          [iconX - 1.5, iconY],
+          [iconX, iconY - 3],
+          [iconX + 1.5, iconY],
+          [iconX + 3.5, iconY - 2],
+          [iconX + 3.5, iconY + 2.5],
+        ],
+        this.c("gold"),
+      );
+
+      c.fillStyle = this.c("ink");
+      c.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+      c.strokeStyle = this.c("danger");
+      c.lineWidth = 1.2;
+      c.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
+      c.fillStyle = this.c("danger");
+      c.fillRect(bx, by, barW * pct, barH);
+      if (pct > 0) {
+        c.fillStyle = this.c("gold");
+        c.globalAlpha = 0.45;
+        c.fillRect(bx, by, barW * pct, 1.5);
+        c.globalAlpha = 1;
+      }
     }
     if (
       e.hp < e.max &&
@@ -3939,19 +5099,20 @@ export class Arena {
         puddle.y - puddle.r > viewBottom
       )
         continue;
-      const fade = Math.min(1, puddle.life / 1.2);
-      c.fillStyle = this.c("toxic");
-      c.globalAlpha = 0.16 * fade;
+      const fade = Math.min(1, puddle.life / 1.0);
+      const isLava = puddle.kind === "lava";
+      c.fillStyle = this.c(isLava ? "magma" : "toxic");
+      c.globalAlpha = (isLava ? 0.24 : 0.16) * fade;
       c.beginPath();
       c.arc(puddle.x, puddle.y, puddle.r + 5, 0, Math.PI * 2);
       c.fill();
-      c.globalAlpha = 0.45 * fade;
+      c.globalAlpha = (isLava ? 0.56 : 0.45) * fade;
       c.beginPath();
       c.arc(puddle.x, puddle.y, puddle.r, 0, Math.PI * 2);
       c.fill();
-      c.globalAlpha = 0.75 * fade;
-      c.strokeStyle = this.c("energy");
-      c.lineWidth = 1.5;
+      c.globalAlpha = 0.8 * fade;
+      c.strokeStyle = this.c(isLava ? "gold" : "energy");
+      c.lineWidth = isLava ? 2 : 1.5;
       c.stroke();
     }
     c.globalAlpha = 1;
@@ -3987,6 +5148,67 @@ export class Arena {
       c.beginPath();
       c.arc(tz.x, tz.y, tz.r * prog, 0, Math.PI * 2);
       c.fill();
+      c.restore();
+    }
+
+    // Act III / Act V Shrinking Ice Traps
+    for (const trap of this.cryoTraps) {
+      const prog = Math.min(1, trap.elapsed / trap.delay);
+      const shrinkR = trap.r * (1.75 - 0.75 * prog);
+      c.save();
+      c.fillStyle = this.c("ice");
+      c.globalAlpha = 0.1 + prog * 0.2;
+      c.beginPath();
+      c.arc(trap.x, trap.y, trap.r, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.85;
+      c.strokeStyle = this.c("ice");
+      c.lineWidth = 2.5;
+      c.stroke();
+      // Contracting outer frost cage ring
+      c.strokeStyle = this.c("text");
+      c.setLineDash([10, 6]);
+      c.globalAlpha = 0.75;
+      c.beginPath();
+      c.arc(trap.x, trap.y, shrinkR, 0, Math.PI * 2);
+      c.stroke();
+      c.setLineDash([]);
+      c.restore();
+    }
+
+    // Act IV / Act V Spore Pods (hatch after 3s unless shot & destroyed)
+    for (const pod of this.sporePods) {
+      const pulse = 1 + 0.12 * Math.sin(this.time * 10);
+      const timerRatio = Math.max(0, pod.timer / pod.maxTimer);
+      c.save();
+      c.translate(pod.x, pod.y);
+      // 3-second countdown ring
+      c.strokeStyle = timerRatio < 0.35 ? this.c("danger") : this.c("toxic");
+      c.lineWidth = 3;
+      c.globalAlpha = 0.9;
+      c.beginPath();
+      c.arc(0, 0, 23, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * timerRatio);
+      c.stroke();
+      // Organic spore sac body
+      c.scale(pulse, pulse);
+      c.fillStyle = this.c("metal-dark");
+      c.strokeStyle = this.c("toxic");
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(0, 0, 15, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = timerRatio < 0.35 ? this.c("gold") : this.c("energy");
+      c.beginPath();
+      c.arc(0, 0, 7, 0, Math.PI * 2);
+      c.fill();
+      c.scale(1 / pulse, 1 / pulse);
+      if (pod.hp < pod.maxHp) {
+        c.fillStyle = this.c("ink");
+        c.fillRect(-14, -29, 28, 4);
+        c.fillStyle = this.c("energy");
+        c.fillRect(-14, -29, 28 * (pod.hp / pod.maxHp), 4);
+      }
       c.restore();
     }
 
@@ -4101,7 +5323,65 @@ export class Arena {
         c.stroke();
         c.restore();
       }
+      if (e.kind === "boss" && e.chargeState?.phase === "aim") {
+        const cs = e.chargeState;
+        c.save();
+        c.lineCap = "round";
+        c.strokeStyle = this.c("danger");
+        c.lineWidth = e.r * 1.45;
+        c.globalAlpha = 0.16 + 0.1 * Math.sin(this.time * 22);
+        c.beginPath();
+        c.moveTo(e.x, e.y);
+        c.lineTo(cs.tx, cs.ty);
+        c.stroke();
+        c.lineWidth = 2.5;
+        c.globalAlpha = 0.85;
+        c.setLineDash([10, 6]);
+        c.beginPath();
+        c.moveTo(e.x, e.y);
+        c.lineTo(cs.tx, cs.ty);
+        c.stroke();
+        c.setLineDash([]);
+        c.beginPath();
+        c.arc(cs.tx, cs.ty, e.r * 0.65, 0, Math.PI * 2);
+        c.stroke();
+        c.restore();
+      }
       this.monster(e);
+      if (e.kind === "boss" && e.cryoBeams) {
+        const cb = e.cryoBeams;
+        const beamLen = 520;
+        c.save();
+        for (const ba of cb.angles) {
+          const bx = e.x + Math.cos(ba) * beamLen;
+          const by = e.y + Math.sin(ba) * beamLen;
+          if (cb.phase === "aim") {
+            c.strokeStyle = this.c("ice");
+            c.lineWidth = 2;
+            c.globalAlpha = 0.55 + 0.35 * Math.sin(this.time * 24);
+            c.setLineDash([8, 6]);
+            c.beginPath();
+            c.moveTo(e.x, e.y);
+            c.lineTo(bx, by);
+            c.stroke();
+            c.setLineDash([]);
+          } else {
+            c.lineCap = "round";
+            c.strokeStyle = this.c("ice");
+            c.lineWidth = 14;
+            c.globalAlpha = 0.42;
+            c.beginPath();
+            c.moveTo(e.x, e.y);
+            c.lineTo(bx, by);
+            c.stroke();
+            c.strokeStyle = this.c("text");
+            c.lineWidth = 4.5;
+            c.globalAlpha = 0.95;
+            c.stroke();
+          }
+        }
+        c.restore();
+      }
       if (e.kind === "boss" && e.laserState) {
         const ls = e.laserState;
         const beamLen = 540;
