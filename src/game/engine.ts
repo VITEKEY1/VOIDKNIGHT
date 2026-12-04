@@ -8,6 +8,7 @@ import {
   WAVE_DURATION_SECONDS,
   addedProjectile,
   attackDamageMultiplier,
+  chapterGoldDropMultiplier,
   damageReductionFraction,
   dashCooldownSeconds,
   getBiomeForChapter,
@@ -251,10 +252,13 @@ interface AmbientMote {
 
 export const ARENA_WIDTH = 720;
 export const ARENA_HEIGHT = 1100;
+export const MAX_DEVICE_PIXEL_RATIO = 1.5;
 export const DASH_COOLDOWN_SECONDS = BASE_DASH_COOLDOWN;
 export const DASH_DURATION_SECONDS = 0.2;
 export const DASH_INVULN_SECONDS = 0.4;
-export const MAX_PARTICLES = 220;
+export const MAX_PARTICLES = 100;
+export const MAX_FLOAT_TEXTS = 24;
+export const MAX_LOOT = 150;
 
 function compactInPlace<T>(items: T[], keep: (item: T) => boolean) {
   let write = 0;
@@ -336,9 +340,28 @@ export class Arena {
   private enemies: Enemy[] = [];
   private bullets: Bullet[] = [];
   private puddles: HazardPuddle[] = [];
-  private particles: Particle[] = [];
+  private particlePool: Particle[] = Array.from({ length: MAX_PARTICLES }, () => ({
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    life: 0,
+    max: 1,
+    color: "",
+    size: 1,
+  }));
+  private particleCount = 0;
+  private particleOverwriteIdx = 0;
   private loot: Loot[] = [];
-  private texts: FloatText[] = [];
+  private textPool: FloatText[] = Array.from({ length: MAX_FLOAT_TEXTS }, () => ({
+    x: 0,
+    y: 0,
+    text: "",
+    life: 0,
+    crit: false,
+  }));
+  private textCount = 0;
+  private textOverwriteIdx = 0;
   private keys = new Set<string>();
   private joy: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
   private observer: ResizeObserver;
@@ -381,6 +404,9 @@ export class Arena {
   private accentGlowSprite: HTMLCanvasElement | null = null;
   private hiveCoreGlowSprite: HTMLCanvasElement | null = null;
   private mistSprite: HTMLCanvasElement | null = null;
+  private shadowSprite: HTMLCanvasElement | null = null;
+  private xpGemSprite: HTMLCanvasElement | null = null;
+  private goldCoinSprite: HTMLCanvasElement | null = null;
   private beacons: Array<{ x: number; y: number; phase: number }> = [];
   private pulsePaths: Path2D[] = [];
   private motes: AmbientMote[] = [];
@@ -562,7 +588,7 @@ export class Arena {
     const rect = this.canvas.getBoundingClientRect();
     this.width = 420;
     this.height = (this.width * rect.height) / Math.max(1, rect.width);
-    this.scale = Math.min(2, window.devicePixelRatio || 1);
+    this.scale = Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1);
     this.canvas.width = Math.round(this.width * this.scale);
     this.canvas.height = Math.round(this.height * this.scale);
     this.rebuildVignette();
@@ -930,11 +956,86 @@ export class Arena {
     this.enemies.push(enemy);
   }
 
-  private pushParticle(p: Particle) {
-    if (this.particles.length >= MAX_PARTICLES) {
-      this.particles.shift();
+  private spawnParticle(
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    life: number,
+    color: string,
+    size: number,
+  ) {
+    let slot: Particle;
+    if (this.particleCount < MAX_PARTICLES) {
+      slot = this.particlePool[this.particleCount++]!;
+    } else {
+      slot = this.particlePool[this.particleOverwriteIdx]!;
+      this.particleOverwriteIdx = (this.particleOverwriteIdx + 1) % MAX_PARTICLES;
     }
-    this.particles.push(p);
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.life = life;
+    slot.max = life;
+    slot.color = color;
+    slot.size = size;
+  }
+
+  private spawnText(x: number, y: number, text: string, life: number, crit: boolean) {
+    let slot: FloatText;
+    if (this.textCount < MAX_FLOAT_TEXTS) {
+      slot = this.textPool[this.textCount++]!;
+    } else {
+      slot = this.textPool[this.textOverwriteIdx]!;
+      this.textOverwriteIdx = (this.textOverwriteIdx + 1) % MAX_FLOAT_TEXTS;
+    }
+    slot.x = x;
+    slot.y = y;
+    slot.text = text;
+    slot.life = life;
+    slot.crit = crit;
+  }
+
+  private updateParticles(dt: number) {
+    for (let i = 0; i < this.particleCount;) {
+      const particle = this.particlePool[i]!;
+      particle.x += particle.vx * dt;
+      particle.y += particle.vy * dt;
+      particle.life -= dt;
+      if (particle.life <= 0) {
+        const lastIdx = --this.particleCount;
+        if (i !== lastIdx) {
+          this.particlePool[i] = this.particlePool[lastIdx]!;
+          this.particlePool[lastIdx] = particle;
+        }
+      } else {
+        i++;
+      }
+    }
+    if (this.particleOverwriteIdx >= this.particleCount) {
+      this.particleOverwriteIdx = 0;
+    }
+  }
+
+  private updateTexts(dt: number) {
+    for (let i = 0; i < this.textCount;) {
+      const t = this.textPool[i]!;
+      t.y -= dt * 26;
+      t.life -= dt;
+      if (t.life <= 0) {
+        const lastIdx = --this.textCount;
+        if (i !== lastIdx) {
+          this.textPool[i] = this.textPool[lastIdx]!;
+          this.textPool[lastIdx] = t;
+        }
+      } else {
+        i++;
+      }
+    }
+    if (this.textOverwriteIdx >= this.textCount) {
+      this.textOverwriteIdx = 0;
+    }
   }
 
   private burst(x: number, y: number, color: string, count: number) {
@@ -943,16 +1044,15 @@ export class Arena {
       const a = Math.random() * Math.PI * 2;
       const v = 30 + Math.random() * 120;
       const life = 0.2 + Math.random() * 0.5;
-      this.pushParticle({
+      this.spawnParticle(
         x,
         y,
-        vx: Math.cos(a) * v,
-        vy: Math.sin(a) * v,
+        Math.cos(a) * v,
+        Math.sin(a) * v,
         life,
-        max: life,
         color,
-        size: 1 + Math.random() * 4,
-      });
+        1 + Math.random() * 4,
+      );
     }
   }
 
@@ -969,16 +1069,15 @@ export class Arena {
       const a = dirAngle + (Math.random() - 0.5) * spread * 2;
       const v = 95 + Math.random() * 145;
       const life = 0.16 + Math.random() * 0.28;
-      this.pushParticle({
+      this.spawnParticle(
         x,
         y,
-        vx: Math.cos(a) * v,
-        vy: Math.sin(a) * v,
+        Math.cos(a) * v,
+        Math.sin(a) * v,
         life,
-        max: life,
         color,
-        size: 2 + Math.random() * 2.6,
-      });
+        2 + Math.random() * 2.6,
+      );
     }
   }
 
@@ -1042,7 +1141,10 @@ export class Arena {
       this.stats.supplyNotice = "gold";
       this.supplyNoticeTimer = 2.6;
       const coinAmount = Math.round(
-        18 * goldBonusMultiplier(this.save.meta.gold) * this.diffCfg.goldScale,
+        18 *
+          chapterGoldDropMultiplier(this.chapter, this.mode, this.stats.wave) *
+          goldBonusMultiplier(this.save.meta.gold) *
+          this.diffCfg.goldScale,
       );
       for (let i = 0; i < 9; i++) {
         const a = (i / 9) * Math.PI * 2;
@@ -1133,14 +1235,7 @@ export class Arena {
       this.audio.play("crit");
       this.shake = Math.max(this.shake, 1.8);
     }
-    if (this.texts.length < 35)
-      this.texts.push({
-        x: e.x,
-        y: e.y - 20,
-        text: crit ? "CRIT " + value : "" + value,
-        life: 0.65,
-        crit,
-      });
+    this.spawnText(e.x, e.y - 20, crit ? "CRIT " + value : "" + value, 0.65, crit);
     if (opts.impactAngle !== undefined && !opts.skipDirectionalSpark) {
       this.directionalBurst(
         e.x,
@@ -1170,15 +1265,13 @@ export class Arena {
         width: e.isFinal ? 6 : 5,
       });
       this.burst(e.x, e.y, rageColor, 28);
-      if (this.texts.length < 35) {
-        this.texts.push({
-          x: e.x,
-          y: e.y - e.r - 14,
-          text: this.save.language === "tr" ? "ÖFKE FAZI!" : "PHASE II!",
-          life: 1.0,
-          crit: true,
-        });
-      }
+      this.spawnText(
+        e.x,
+        e.y - e.r - 14,
+        this.save.language === "tr" ? "ÖFKE FAZI!" : "PHASE II!",
+        1.0,
+        true,
+      );
     }
     if (e.hp <= 0) {
       this.stats.kills++;
@@ -1264,6 +1357,7 @@ export class Arena {
               : e.kind === "brute" || e.kind === "aegis"
                 ? 5
                 : 2) *
+            chapterGoldDropMultiplier(this.chapter, this.mode, this.stats.wave) *
             goldBonusMultiplier(this.save.meta.gold) *
             this.diffCfg.goldScale,
         ),
@@ -1317,12 +1411,7 @@ export class Arena {
 
     if (this.victoryDelay > 0) {
       this.victoryDelay -= rawDt;
-      for (const particle of this.particles) {
-        particle.x += particle.vx * dt;
-        particle.y += particle.vy * dt;
-        particle.life -= dt;
-      }
-      compactInPlace(this.particles, (q) => q.life > 0);
+      this.updateParticles(dt);
       for (const sw of this.shockwaves) {
         sw.life -= rawDt;
         const prog = 1 - Math.max(0, sw.life / sw.maxLife);
@@ -1401,16 +1490,15 @@ export class Arena {
         maxLife: 0.24,
       });
       if (this.dashTrail.length > 10) this.dashTrail.shift();
-      this.pushParticle({
-        x: p.x + (Math.random() - 0.5) * 14,
-        y: p.y + (Math.random() - 0.5) * 14,
-        vx: -Math.cos(this.dashAngle) * 110,
-        vy: -Math.sin(this.dashAngle) * 110,
-        life: 0.28,
-        max: 0.28,
-        color: this.c("ice"),
-        size: 3.5,
-      });
+      this.spawnParticle(
+        p.x + (Math.random() - 0.5) * 14,
+        p.y + (Math.random() - 0.5) * 14,
+        -Math.cos(this.dashAngle) * 110,
+        -Math.sin(this.dashAngle) * 110,
+        0.28,
+        this.c("ice"),
+        3.5,
+      );
     } else {
       p.x = Math.max(
         32,
@@ -1425,21 +1513,19 @@ export class Arena {
       if (!this.stats.hasMoved) this.stats.hasMoved = true;
       p.step += dt * 12;
       if (Math.random() < 0.45)
-        this.pushParticle({
-          x: p.x - dx * 16 + (Math.random() - 0.5) * 8,
-          y: p.y - dy * 16,
-          vx: -dx * 35,
-          vy: -dy * 35,
-          life: 0.25,
-          max: 0.25,
-          color:
-            this.overdriveTimer > 0
-              ? this.c("gold")
-              : this.slowTimer > 0
-                ? this.c("ice")
-                : this.c("energy"),
-          size: 3,
-        });
+        this.spawnParticle(
+          p.x - dx * 16 + (Math.random() - 0.5) * 8,
+          p.y - dy * 16,
+          -dx * 35,
+          -dy * 35,
+          0.25,
+          this.overdriveTimer > 0
+            ? this.c("gold")
+            : this.slowTimer > 0
+              ? this.c("ice")
+              : this.c("energy"),
+          3,
+        );
     }
 
     const canAdvanceWave = this.mode === "endless" || this.stats.wave < this.totalWaves;
@@ -1811,16 +1897,15 @@ export class Arena {
           if (e.hp <= 0) continue;
         }
         if (Math.random() < 0.22) {
-          this.pushParticle({
-            x: e.x + (Math.random() - 0.5) * e.r,
-            y: e.y + (Math.random() - 0.5) * e.r,
-            vx: (Math.random() - 0.5) * 18,
-            vy: -32 - Math.random() * 24,
-            life: 0.28,
-            max: 0.28,
-            color: Math.random() < 0.5 ? this.c("magma") : this.c("gold"),
-            size: 3,
-          });
+          this.spawnParticle(
+            e.x + (Math.random() - 0.5) * e.r,
+            e.y + (Math.random() - 0.5) * e.r,
+            (Math.random() - 0.5) * 18,
+            -32 - Math.random() * 24,
+            0.28,
+            Math.random() < 0.5 ? this.c("magma") : this.c("gold"),
+            3,
+          );
         }
       }
 
@@ -1880,16 +1965,15 @@ export class Arena {
               Math.min(ARENA_HEIGHT - e.r - 14, e.y + Math.sin(e.stalkerState.angle) * 560 * dt),
             );
             if (Math.random() < 0.65) {
-              this.pushParticle({
-                x: e.x,
-                y: e.y,
-                vx: -Math.cos(e.stalkerState.angle) * 60,
-                vy: -Math.sin(e.stalkerState.angle) * 60,
-                life: 0.22,
-                max: 0.22,
-                color: this.c("danger"),
-                size: 3.5,
-              });
+              this.spawnParticle(
+                e.x,
+                e.y,
+                -Math.cos(e.stalkerState.angle) * 60,
+                -Math.sin(e.stalkerState.angle) * 60,
+                0.22,
+                this.c("danger"),
+                3.5,
+              );
             }
             if (e.stalkerState.timer <= 0) {
               e.stalkerState = undefined;
@@ -2120,16 +2204,15 @@ export class Arena {
     for (const puddle of this.puddles) {
       puddle.life -= dt;
       if (Math.random() < 0.08) {
-        this.pushParticle({
-          x: puddle.x + (Math.random() - 0.5) * puddle.r * 1.2,
-          y: puddle.y + (Math.random() - 0.5) * puddle.r * 1.2,
-          vx: (Math.random() - 0.5) * 14,
-          vy: -18 - Math.random() * 14,
-          life: 0.35,
-          max: 0.35,
-          color: this.c("toxic"),
-          size: 3,
-        });
+        this.spawnParticle(
+          puddle.x + (Math.random() - 0.5) * puddle.r * 1.2,
+          puddle.y + (Math.random() - 0.5) * puddle.r * 1.2,
+          (Math.random() - 0.5) * 14,
+          -18 - Math.random() * 14,
+          0.35,
+          this.c("toxic"),
+          3,
+        );
       }
       if (Math.hypot(p.x - puddle.x, p.y - puddle.y) < puddle.r + 8 && this.acidTick <= 0) {
         this.acidTick = 0.65;
@@ -2297,7 +2380,7 @@ export class Arena {
       }
       return true;
     });
-    if (this.loot.length > 200) this.loot.splice(0, this.loot.length - 200);
+    if (this.loot.length > MAX_LOOT) this.loot.splice(0, this.loot.length - MAX_LOOT);
 
     if (this.xpExact >= this.stats.xpMax && !this.dead && this.victoryDelay <= 0) {
       this.xpExact -= this.stats.xpMax;
@@ -2324,18 +2407,8 @@ export class Arena {
     }
     compactInPlace(this.lightningArcs, (a) => a.life > 0);
 
-    for (const particle of this.particles) {
-      particle.x += particle.vx * dt;
-      particle.y += particle.vy * dt;
-      particle.life -= dt;
-    }
-    compactInPlace(this.particles, (q) => q.life > 0);
-
-    for (const t of this.texts) {
-      t.y -= dt * 26;
-      t.life -= dt;
-    }
-    compactInPlace(this.texts, (t) => t.life > 0);
+    this.updateParticles(dt);
+    this.updateTexts(dt);
 
     for (const m of this.motes) {
       m.x += m.vx * dt;
@@ -2406,9 +2479,89 @@ export class Arena {
     return canvas;
   }
 
+  private createShadowSprite(): HTMLCanvasElement {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 48;
+    const sctx = canvas.getContext("2d");
+    if (sctx) {
+      sctx.save();
+      sctx.scale(1, 0.72);
+      const grad = sctx.createRadialGradient(32, 33, 4, 32, 33, 28);
+      grad.addColorStop(0, this.c("ink"));
+      grad.addColorStop(0.65, this.c("ink"));
+      grad.addColorStop(1, "transparent");
+      sctx.globalAlpha = 0.78;
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, 64, 66);
+      sctx.restore();
+    }
+    return canvas;
+  }
+
+  private createXpGemSprite(): HTMLCanvasElement {
+    const canvas = document.createElement("canvas");
+    canvas.width = 26;
+    canvas.height = 26;
+    const xctx = canvas.getContext("2d");
+    if (xctx) {
+      const ice = this.c("ice");
+      const grad = xctx.createRadialGradient(13, 13, 1, 13, 13, 12);
+      grad.addColorStop(0, ice);
+      grad.addColorStop(0.45, ice);
+      grad.addColorStop(1, "transparent");
+      xctx.globalAlpha = 0.45;
+      xctx.fillStyle = grad;
+      xctx.fillRect(0, 0, 26, 26);
+
+      xctx.globalAlpha = 1;
+      xctx.fillStyle = ice;
+      xctx.beginPath();
+      xctx.moveTo(13, 7);
+      xctx.lineTo(17, 13);
+      xctx.lineTo(13, 20);
+      xctx.lineTo(9, 13);
+      xctx.closePath();
+      xctx.fill();
+    }
+    return canvas;
+  }
+
+  private createGoldCoinSprite(): HTMLCanvasElement {
+    const canvas = document.createElement("canvas");
+    canvas.width = 26;
+    canvas.height = 26;
+    const cctx = canvas.getContext("2d");
+    if (cctx) {
+      const gold = this.c("gold");
+      const grad = cctx.createRadialGradient(13, 13, 1, 13, 13, 12);
+      grad.addColorStop(0, gold);
+      grad.addColorStop(0.45, gold);
+      grad.addColorStop(1, "transparent");
+      cctx.globalAlpha = 0.45;
+      cctx.fillStyle = grad;
+      cctx.fillRect(0, 0, 26, 26);
+
+      cctx.globalAlpha = 1;
+      cctx.fillStyle = gold;
+      cctx.beginPath();
+      cctx.arc(13, 13, 5, 0, Math.PI * 2);
+      cctx.fill();
+      cctx.strokeStyle = this.c("magma");
+      cctx.lineWidth = 1;
+      cctx.stroke();
+      cctx.fillStyle = this.c("ink");
+      cctx.fillRect(12, 10, 2, 6);
+    }
+    return canvas;
+  }
+
   private initCachedSprites() {
     const accent = this.c("floor-accent");
     this.accentGlowSprite = this.createGlowSprite(accent, 22);
+    this.shadowSprite = this.createShadowSprite();
+    this.xpGemSprite = this.createXpGemSprite();
+    this.goldCoinSprite = this.createGoldCoinSprite();
     if (this.mode !== "endless" && this.biome === 5) {
       this.hiveCoreGlowSprite = this.createGlowSprite(this.c("crimson"), 20);
     }
@@ -2998,12 +3151,13 @@ export class Arena {
     }
 
     for (let y = 90; y < ARENA_HEIGHT - 50; y += 180) {
-      c.shadowBlur = 12;
-      c.shadowColor = accent;
       c.fillStyle = accent;
+      c.globalAlpha = 0.28;
+      c.fillRect(12, y - 3, 10, 44);
+      c.fillRect(ARENA_WIDTH - 22, y - 3, 10, 44);
+      c.globalAlpha = 1;
       c.fillRect(15, y, 4, 38);
       c.fillRect(ARENA_WIDTH - 19, y, 4, 38);
-      c.shadowBlur = 0;
     }
 
     // Central sector ring & watermark
@@ -3044,13 +3198,14 @@ export class Arena {
     if (this.knightClass === "titan") {
       c.scale(1.14, 1.14);
     }
-    c.shadowColor = this.c("ink");
-    c.shadowBlur = 8;
-    c.fillStyle = this.c("ink");
-    c.beginPath();
-    c.ellipse(0, 7, 21, 13, 0, 0, Math.PI * 2);
-    c.fill();
-    c.shadowBlur = 0;
+    if (this.shadowSprite) {
+      c.drawImage(this.shadowSprite, -24, -8, 48, 30);
+    } else {
+      c.fillStyle = this.c("ink");
+      c.beginPath();
+      c.ellipse(0, 7, 21, 13, 0, 0, Math.PI * 2);
+      c.fill();
+    }
     if (p.hurt > 0 && Math.floor(p.hurt * 16) % 2 === 0) c.globalAlpha = 0.55;
 
     // Class-specific back gear (wings / fuel tanks / rocket pods)
@@ -3194,8 +3349,20 @@ export class Arena {
       this.knightClass === "sentinel" ? this.c("metal-light") : trimColor,
     );
     const visorColor = this.slowTimer > 0 ? this.c("ice") : trimColor;
-    c.shadowColor = visorColor;
-    c.shadowBlur = 10;
+    const prevAlpha = c.globalAlpha;
+    c.globalAlpha = prevAlpha * 0.28;
+    this.path(
+      [
+        [-8, -14],
+        [0, -11],
+        [8, -14],
+        [7, -7],
+        [0, -4],
+        [-7, -7],
+      ],
+      visorColor,
+    );
+    c.globalAlpha = prevAlpha;
     this.path(
       [
         [-6, -13],
@@ -3207,7 +3374,6 @@ export class Arena {
       ],
       visorColor,
     );
-    c.shadowBlur = 0;
     c.save();
     c.rotate(p.aim);
     this.path(
@@ -3245,9 +3411,17 @@ export class Arena {
     } else if (this.knightClass === "valkyrie") {
       c.fillStyle = this.c("gold");
       c.fillRect(16, -2, 12, 4);
-      c.fillStyle = trimColor;
-      c.shadowColor = trimColor;
-      c.shadowBlur = 8;
+      const valkAlpha = c.globalAlpha;
+      c.globalAlpha = valkAlpha * 0.3;
+      this.path(
+        [
+          [24, -6],
+          [46, 0],
+          [24, 6],
+        ],
+        trimColor,
+      );
+      c.globalAlpha = valkAlpha;
       this.path(
         [
           [26, -4],
@@ -3256,7 +3430,6 @@ export class Arena {
         ],
         trimColor,
       );
-      c.shadowBlur = 0;
     } else if (this.knightClass === "titan") {
       c.fillStyle = this.c("metal");
       c.fillRect(15, -8, 18, 6);
@@ -3306,13 +3479,14 @@ export class Arena {
     c.save();
     c.translate(e.x, e.y);
     c.rotate(e.angle + Math.PI / 2);
-    c.shadowColor = this.c("ink");
-    c.shadowBlur = 6;
-    c.fillStyle = this.c("ink");
-    c.beginPath();
-    c.ellipse(0, 4, e.r, e.r * 0.7, 0, 0, Math.PI * 2);
-    c.fill();
-    c.shadowBlur = 0;
+    if (this.shadowSprite) {
+      c.drawImage(this.shadowSprite, -e.r * 1.15, 4 - e.r * 0.8, e.r * 2.3, e.r * 1.6);
+    } else {
+      c.fillStyle = this.c("ink");
+      c.beginPath();
+      c.ellipse(0, 4, e.r, e.r * 0.7, 0, 0, Math.PI * 2);
+      c.fill();
+    }
     if (e.flash > 0) c.globalAlpha = 0.6;
 
     if (e.elite) {
@@ -3360,8 +3534,6 @@ export class Arena {
         ],
         chGlow,
       );
-      c.shadowBlur = 8;
-      c.shadowColor = chGlow;
       c.fillStyle = chGlow;
       c.fillRect(-6, -10, 3, 3);
       c.fillRect(3, -10, 3, 3);
@@ -3376,11 +3548,14 @@ export class Arena {
               : this.c("ice");
       c.rotate(this.time);
       c.strokeStyle = ringColor;
-      c.lineWidth = 2;
-      c.shadowColor = ringColor;
-      c.shadowBlur = 10;
+      const baseAlpha = c.globalAlpha;
       c.beginPath();
       c.ellipse(0, 0, 22, 11, 0, 0, Math.PI * 2);
+      c.globalAlpha = baseAlpha * 0.25;
+      c.lineWidth = 5;
+      c.stroke();
+      c.globalAlpha = baseAlpha;
+      c.lineWidth = 2;
       c.stroke();
       c.rotate(-this.time);
       this.path(
@@ -3492,15 +3667,17 @@ export class Arena {
       c.fillStyle = this.c("ice");
       c.fillRect(-7, -14, 14, 4);
       // Curved front energy shield facing local -Y (which maps to e.angle)
-      c.save();
-      c.strokeStyle = (e.shieldFlash ?? 0) > 0 ? this.c("text") : this.c("ice");
-      c.shadowColor = this.c("ice");
-      c.shadowBlur = (e.shieldFlash ?? 0) > 0 ? 16 : 9;
-      c.lineWidth = (e.shieldFlash ?? 0) > 0 ? 5.5 : 4;
+      const flash = (e.shieldFlash ?? 0) > 0;
+      const shieldAlpha = c.globalAlpha;
+      c.strokeStyle = flash ? this.c("text") : this.c("ice");
       c.beginPath();
       c.arc(0, 0, e.r + 5, -Math.PI / 2 - 1.0, -Math.PI / 2 + 1.0);
+      c.globalAlpha = shieldAlpha * 0.28;
+      c.lineWidth = flash ? 11 : 8;
       c.stroke();
-      c.restore();
+      c.globalAlpha = shieldAlpha;
+      c.lineWidth = flash ? 5 : 3.5;
+      c.stroke();
     } else {
       const boss = e.kind === "boss";
       const f = e.isActBoss ? 2.65 : e.isFinal ? 2.25 : boss ? 2.0 : 1;
@@ -3572,11 +3749,13 @@ export class Arena {
         this.c("metal"),
         this.c("metal-light"),
       );
-      c.fillStyle = e.isFinal ? this.c("gold") : this.c("danger");
-      c.shadowBlur = 8;
-      c.shadowColor = c.fillStyle;
+      const eyeColor = e.isFinal ? this.c("gold") : this.c("danger");
+      const eyeAlpha = c.globalAlpha;
+      c.fillStyle = eyeColor;
+      c.globalAlpha = eyeAlpha * 0.28;
+      c.fillRect(-8, -15, 16, 5);
+      c.globalAlpha = eyeAlpha;
       c.fillRect(-6, -14, 12, 3);
-      c.shadowBlur = 0;
       if (boss) {
         for (const side of [-1, 1]) {
           c.fillStyle = this.c("metal-light");
@@ -3614,12 +3793,13 @@ export class Arena {
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 10);
       c.save();
       c.strokeStyle = auraColor;
-      c.globalAlpha = 0.35 + pulse * 0.35;
-      c.lineWidth = 2.5 + pulse * 1.5;
-      c.shadowColor = auraColor;
-      c.shadowBlur = 14;
       c.beginPath();
       c.arc(e.x, e.y, e.r + 7 + pulse * 4, 0, Math.PI * 2);
+      c.globalAlpha = (0.35 + pulse * 0.35) * 0.32;
+      c.lineWidth = 8 + pulse * 2;
+      c.stroke();
+      c.globalAlpha = 0.35 + pulse * 0.35;
+      c.lineWidth = 2.5 + pulse * 1.5;
       c.stroke();
       if ((e.enrageFxTimer ?? 0) > 0) {
         const fxProg = 1 - (e.enrageFxTimer ?? 0) / 1.15;
@@ -3746,13 +3926,26 @@ export class Arena {
     }
     c.globalAlpha = 1;
 
+    const viewLeft = this.camera.x - 40;
+    const viewRight = this.camera.x + this.width + 40;
+    const viewTop = this.camera.y - 40;
+    const viewBottom = this.camera.y + this.height + 40;
+
     for (const puddle of this.puddles) {
+      if (
+        puddle.x + puddle.r < viewLeft ||
+        puddle.x - puddle.r > viewRight ||
+        puddle.y + puddle.r < viewTop ||
+        puddle.y - puddle.r > viewBottom
+      )
+        continue;
       const fade = Math.min(1, puddle.life / 1.2);
-      c.save();
-      c.globalAlpha = 0.45 * fade;
       c.fillStyle = this.c("toxic");
-      c.shadowColor = this.c("toxic");
-      c.shadowBlur = 12;
+      c.globalAlpha = 0.16 * fade;
+      c.beginPath();
+      c.arc(puddle.x, puddle.y, puddle.r + 5, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.45 * fade;
       c.beginPath();
       c.arc(puddle.x, puddle.y, puddle.r, 0, Math.PI * 2);
       c.fill();
@@ -3760,37 +3953,21 @@ export class Arena {
       c.strokeStyle = this.c("energy");
       c.lineWidth = 1.5;
       c.stroke();
-      c.restore();
     }
+    c.globalAlpha = 1;
 
+    const xpSprite = this.xpGemSprite;
+    const goldSprite = this.goldCoinSprite;
     for (const l of this.loot) {
-      c.save();
-      c.translate(l.x, l.y);
-      c.shadowBlur = 9;
-      c.shadowColor = this.c(l.gold ? "gold" : "ice");
+      if (l.x < viewLeft || l.x > viewRight || l.y < viewTop || l.y > viewBottom) continue;
       if (l.gold) {
-        c.scale(0.65 + 0.35 * Math.abs(Math.cos(this.time * 4 + l.x)), 1);
-        c.fillStyle = this.c("gold");
-        c.beginPath();
-        c.arc(0, 0, 5, 0, Math.PI * 2);
-        c.fill();
-        c.strokeStyle = this.c("magma");
-        c.lineWidth = 1;
-        c.stroke();
-        c.fillStyle = this.c("ink");
-        c.fillRect(-1, -3, 2, 6);
-      } else {
-        this.path(
-          [
-            [0, -6],
-            [4, 0],
-            [0, 7],
-            [-4, 0],
-          ],
-          this.c("ice"),
-        );
+        if (goldSprite) {
+          const sx = 0.65 + 0.35 * Math.abs(Math.cos(this.time * 4 + l.x));
+          c.drawImage(goldSprite, l.x - 13 * sx, l.y - 13, 26 * sx, 26);
+        }
+      } else if (xpSprite) {
+        c.drawImage(xpSprite, l.x - 13, l.y - 13);
       }
-      c.restore();
     }
 
     // Boss Telegraphed Red Danger Zones
@@ -3869,17 +4046,19 @@ export class Arena {
       c.save();
       c.translate(this.player.x, this.player.y);
       c.strokeStyle = this.c("ice");
-      c.shadowColor = this.c("ice");
-      c.shadowBlur = 10;
-      c.globalAlpha = 0.65;
       c.beginPath();
       const r = 78 + this.aura * 10;
-      for (let j = 0; j <= 40; j++) {
-        const a = (j / 40) * Math.PI * 2;
+      for (let j = 0; j <= 32; j++) {
+        const a = (j / 32) * Math.PI * 2;
         const radius = r + Math.sin(j * 3 + this.time * 18) * 5;
         if (j) c.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
         else c.moveTo(Math.cos(a) * radius, Math.sin(a) * radius);
       }
+      c.globalAlpha = 0.2;
+      c.lineWidth = 6;
+      c.stroke();
+      c.globalAlpha = 0.7;
+      c.lineWidth = 2;
       c.stroke();
       c.restore();
     }
@@ -3897,6 +4076,15 @@ export class Arena {
     }
 
     for (const e of this.enemies) {
+      if (
+        e.kind !== "boss" &&
+        !e.stalkerState &&
+        (e.x + e.r < viewLeft ||
+          e.x - e.r > viewRight ||
+          e.y + e.r < viewTop ||
+          e.y - e.r > viewBottom)
+      )
+        continue;
       if (e.kind === "stalker" && e.stalkerState?.phase === "aim") {
         c.save();
         c.strokeStyle = this.c("danger");
@@ -4054,25 +4242,25 @@ export class Arena {
       const alpha = Math.max(0, arc.life / arc.maxLife);
       const midX = (arc.x1 + arc.x2) * 0.5 + (Math.random() - 0.5) * 18;
       const midY = (arc.y1 + arc.y2) * 0.5 + (Math.random() - 0.5) * 18;
-      c.save();
-      c.globalAlpha = alpha;
       c.strokeStyle = this.c("ice");
-      c.shadowColor = this.c("ice");
-      c.shadowBlur = 10;
-      c.lineWidth = 3;
       c.beginPath();
       c.moveTo(arc.x1, arc.y1);
       c.lineTo(midX, midY);
       c.lineTo(arc.x2, arc.y2);
+      c.globalAlpha = alpha * 0.28;
+      c.lineWidth = 7;
+      c.stroke();
+      c.globalAlpha = alpha;
+      c.lineWidth = 3;
       c.stroke();
       c.strokeStyle = this.c("text");
       c.lineWidth = 1.2;
       c.stroke();
-      c.restore();
     }
+    c.globalAlpha = 1;
 
     for (const b of this.bullets) {
-      c.save();
+      if (b.x < viewLeft || b.x > viewRight || b.y < viewTop || b.y > viewBottom) continue;
       const bulletColor =
         b.style === "fire" || b.style === "flame"
           ? this.c("magma")
@@ -4087,12 +4275,9 @@ export class Arena {
                   : b.hostile
                     ? this.c("danger")
                     : this.c("energy");
-      c.strokeStyle = bulletColor;
-      c.fillStyle = bulletColor;
-      c.shadowColor = bulletColor;
-      c.shadowBlur = b.style === "laser" || b.style === "lightning" ? 14 : 10;
       if (b.style === "flame") {
         const radius = 5 + (0.52 - Math.min(0.52, b.life)) * 18;
+        c.fillStyle = bulletColor;
         c.globalAlpha = Math.min(0.9, b.life * 2.5);
         c.beginPath();
         c.arc(b.x, b.y, radius, 0, Math.PI * 2);
@@ -4102,9 +4287,15 @@ export class Arena {
         c.arc(b.x, b.y, radius * 0.45, 0, Math.PI * 2);
         c.fill();
       } else if (b.style === "rocket") {
-        const angle = Math.atan2(b.vy, b.vx);
+        c.save();
         c.translate(b.x, b.y);
-        c.rotate(angle);
+        c.rotate(Math.atan2(b.vy, b.vx));
+        c.fillStyle = bulletColor;
+        c.globalAlpha = 0.28;
+        c.beginPath();
+        c.arc(0, 0, 11, 0, Math.PI * 2);
+        c.fill();
+        c.globalAlpha = 1;
         c.fillStyle = this.c("metal-light");
         c.fillRect(-8, -3, 14, 6);
         c.fillStyle = bulletColor;
@@ -4118,14 +4309,20 @@ export class Arena {
         c.beginPath();
         c.arc(-9, 0, 3 + Math.random() * 1.5, 0, Math.PI * 2);
         c.fill();
+        c.restore();
       } else {
-        c.lineWidth = b.hostile ? 4 : b.style === "laser" || b.style === "lightning" ? 4 : 3;
+        const isBeam = b.style === "laser" || b.style === "lightning";
+        const baseWidth = b.hostile ? 4 : isBeam ? 4 : 3;
+        const tailScale = isBeam ? 0.038 : 0.025;
+        c.strokeStyle = bulletColor;
         c.beginPath();
         c.moveTo(b.x, b.y);
-        c.lineTo(
-          b.x - b.vx * (b.style === "laser" || b.style === "lightning" ? 0.038 : 0.025),
-          b.y - b.vy * (b.style === "laser" || b.style === "lightning" ? 0.038 : 0.025),
-        );
+        c.lineTo(b.x - b.vx * tailScale, b.y - b.vy * tailScale);
+        c.globalAlpha = 0.28;
+        c.lineWidth = baseWidth + 4;
+        c.stroke();
+        c.globalAlpha = 1;
+        c.lineWidth = baseWidth;
         c.stroke();
         if (b.style === "lightning") {
           c.strokeStyle = this.c("gold");
@@ -4133,26 +4330,55 @@ export class Arena {
           c.stroke();
         }
         if (b.hostile) {
+          const orbR = b.style === "ice" || b.style === "fire" ? 6 : 5;
+          c.fillStyle = bulletColor;
+          c.globalAlpha = 0.25;
           c.beginPath();
-          c.arc(b.x, b.y, b.style === "ice" || b.style === "fire" ? 6 : 5, 0, Math.PI * 2);
+          c.arc(b.x, b.y, orbR + 3, 0, Math.PI * 2);
+          c.fill();
+          c.globalAlpha = 1;
+          c.beginPath();
+          c.arc(b.x, b.y, orbR, 0, Math.PI * 2);
           c.fill();
         }
       }
-      c.restore();
     }
+    c.globalAlpha = 1;
 
-    for (const q of this.particles) {
+    for (let i = 0; i < this.particleCount; i++) {
+      const q = this.particlePool[i]!;
+      if (q.x < viewLeft || q.x > viewRight || q.y < viewTop || q.y > viewBottom) continue;
       c.globalAlpha = Math.max(0, q.life / q.max);
       c.fillStyle = q.color;
-      c.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size);
+      c.fillRect(q.x - q.size * 0.5, q.y - q.size * 0.5, q.size, q.size);
     }
     c.globalAlpha = 1;
     c.textAlign = "center";
-    for (const t of this.texts) {
-      c.globalAlpha = Math.min(1, t.life * 3);
-      c.fillStyle = this.c(t.crit ? "gold" : "text");
-      c.font = (t.crit ? "bold 14" : "11") + "px monospace";
-      c.fillText(t.text, t.x, t.y);
+    if (this.textCount > 0) {
+      let hasCrit = false;
+      c.font = "11px monospace";
+      c.fillStyle = this.c("text");
+      for (let i = 0; i < this.textCount; i++) {
+        const t = this.textPool[i]!;
+        if (t.crit) {
+          hasCrit = true;
+          continue;
+        }
+        if (t.x < viewLeft || t.x > viewRight || t.y < viewTop || t.y > viewBottom) continue;
+        c.globalAlpha = Math.min(1, t.life * 3);
+        c.fillText(t.text, t.x, t.y);
+      }
+      if (hasCrit) {
+        c.font = "bold 14px monospace";
+        c.fillStyle = this.c("gold");
+        for (let i = 0; i < this.textCount; i++) {
+          const t = this.textPool[i]!;
+          if (!t.crit) continue;
+          if (t.x < viewLeft || t.x > viewRight || t.y < viewTop || t.y > viewBottom) continue;
+          c.globalAlpha = Math.min(1, t.life * 3);
+          c.fillText(t.text, t.x, t.y);
+        }
+      }
     }
     c.globalAlpha = 1;
     c.restore();

@@ -22,14 +22,17 @@ import {
   buyMeta,
   canClaimLoginReward,
   canClaimQuest,
+  chapterGoldDropMultiplier,
   chapterVictoryGold,
   choices,
   claimLoginReward,
   claimQuest,
   collectedGold,
   completeChapter,
+  createFreshSave,
   damageReductionFraction,
   dashCooldownSeconds,
+  detectDeviceLanguage,
   evolutionUpgrades,
   getActForChapter,
   getBiomeForChapter,
@@ -52,6 +55,8 @@ import {
   recordRunProgress,
   reviveHealth,
   sentinelFireRateMultiplier,
+  shouldShowChapterBriefing,
+  isChapterCompleted,
   spectreCritBonus,
   spectreCritMultiplierBonus,
   startingHealth,
@@ -89,13 +94,13 @@ describe("requested game rules", () => {
   it("revives with 50 percent health", () => {
     expect(reviveHealth(140)).toBe(70);
   });
-  it("offers 250 gold in the free chest and scales smoothly across 50 chapters", () => {
-    expect(CHEST_GOLD).toBe(250);
-    expect(supplyChestGold(1)).toBe(250);
-    expect(supplyChestGold(2)).toBe(270);
-    expect(supplyChestGold(5)).toBe(330);
-    expect(supplyChestGold(11)).toBe(700);
-    expect(supplyChestGold(50)).toBe(2230);
+  it("offers scaled gold in the free chest across 50 chapters", () => {
+    expect(CHEST_GOLD).toBe(500);
+    expect(supplyChestGold(1)).toBe(500);
+    expect(supplyChestGold(2)).toBe(650);
+    expect(supplyChestGold(5)).toBe(1100);
+    expect(supplyChestGold(11)).toBe(3000);
+    expect(supplyChestGold(50)).toBe(11850);
   });
   it("offers a 5 second second chance", () => {
     expect(REVIVE_SECONDS).toBe(5);
@@ -153,8 +158,13 @@ describe("50-chapter campaign, difficulty & balance rules", () => {
 
     const clearedHard = completeChapter(clearedNormal, 1, 100, false, 150, "hard");
     expect(isDifficultyUnlocked(clearedHard, 1, "nightmare")).toBe(true);
-    expect(chapterVictoryGold(1, "hard")).toBe(450);
-    expect(chapterVictoryGold(1, "nightmare")).toBe(660);
+    expect(chapterVictoryGold(1, "normal")).toBe(400);
+    expect(chapterVictoryGold(1, "hard")).toBe(600);
+    expect(chapterVictoryGold(1, "nightmare")).toBe(880);
+    expect(chapterVictoryGold(50, "normal")).toBe(21300);
+    expect(chapterGoldDropMultiplier(1)).toBe(1);
+    expect(chapterGoldDropMultiplier(50)).toBe(15);
+    expect(chapterGoldDropMultiplier(1, "endless", 10)).toBeGreaterThan(1);
   });
   it("caps permanent upgrades at max level 20", () => {
     expect(BASE_META_LEVEL).toBe(12);
@@ -184,7 +194,7 @@ describe("daily quests and knight loadouts", () => {
     expect(canClaimQuest(progressed, "survive")).toBe(true);
 
     const claimed = claimQuest(progressed, "kills", true);
-    expect(claimed.gold).toBe(400);
+    expect(claimed.gold).toBe(1200);
     expect(canClaimQuest(claimed, "kills")).toBe(false);
 
     const nextDay = syncDailyState(claimed, "2026-12-03");
@@ -193,19 +203,19 @@ describe("daily quests and knight loadouts", () => {
   });
 
   it("unlocks and equips Vanguard and Spectre classes with gold", () => {
-    const rich = { ...initialSave, gold: 2000 };
+    const rich = { ...initialSave, gold: 40000 };
     const withVanguard = unlockOrSelectClass(rich, "vanguard");
-    expect(withVanguard.gold).toBe(1400);
+    expect(withVanguard.gold).toBe(30000);
     expect(withVanguard.selectedClass).toBe("vanguard");
     expect(withVanguard.unlockedClasses).toContain("vanguard");
 
     const withSpectre = unlockOrSelectClass(withVanguard, "spectre");
-    expect(withSpectre.gold).toBe(200);
+    expect(withSpectre.gold).toBe(5000);
     expect(withSpectre.selectedClass).toBe("spectre");
 
     // Re-selecting an already unlocked class costs nothing
     const backToSentinel = unlockOrSelectClass(withSpectre, "sentinel");
-    expect(backToSentinel.gold).toBe(200);
+    expect(backToSentinel.gold).toBe(5000);
     expect(backToSentinel.selectedClass).toBe("sentinel");
   });
 
@@ -372,26 +382,26 @@ describe("endgame progression: Overclock (13-20), Class Mastery (1-5), 7-Day Log
   });
 
   it("supports cumulative 7-day login rewards with 2x ad option and cycle wrap", () => {
-    expect(LOGIN_REWARDS).toEqual([150, 250, 400, 550, 750, 1000, 2000]);
+    expect(LOGIN_REWARDS).toEqual([500, 1000, 1750, 2500, 4000, 6000, 12000]);
     let s = initialSave;
     expect(canClaimLoginReward(s, "2026-12-01")).toBe(true);
 
     // Day 1 normal claim
     s = claimLoginReward(s, false, "2026-12-01");
-    expect(s.gold).toBe(150);
+    expect(s.gold).toBe(500);
     expect(s.loginReward.day).toBe(1);
     expect(canClaimLoginReward(s, "2026-12-01")).toBe(false);
 
     // Missed several days -> still continues from Day 2 without resetting
     expect(canClaimLoginReward(s, "2026-12-10")).toBe(true);
     s = claimLoginReward(s, true, "2026-12-10");
-    expect(s.gold).toBe(150 + 500);
+    expect(s.gold).toBe(500 + 2000);
     expect(s.loginReward.day).toBe(2);
 
     // Advance to Day 7 (index 6) and claim 2x -> wraps back to Day 1 (index 0)
     s = { ...s, loginReward: { day: 6, lastClaimDate: "2026-12-11" } };
     s = claimLoginReward(s, true, "2026-12-12");
-    expect(s.gold).toBe(650 + 4000);
+    expect(s.gold).toBe(2500 + 24000);
     expect(s.loginReward.day).toBe(0);
   });
 
@@ -417,10 +427,12 @@ describe("endgame progression: Overclock (13-20), Class Mastery (1-5), 7-Day Log
     localStorage.removeItem("void-knight-save");
   });
 
-  it("unlocks PYRO, VALKYRIE, TITAN with gold, sets distinct portraits, and scales mastery Lv 1..5", () => {
-    expect(KNIGHT_CLASSES.pyro.cost).toBe(1500);
-    expect(KNIGHT_CLASSES.valkyrie.cost).toBe(2500);
-    expect(KNIGHT_CLASSES.titan.cost).toBe(4000);
+  it("unlocks Vanguard, Spectre, Pyro, Valkyrie, Titan at prestige costs and scales mastery Lv 1..5", () => {
+    expect(KNIGHT_CLASSES.vanguard.cost).toBe(10000);
+    expect(KNIGHT_CLASSES.spectre.cost).toBe(25000);
+    expect(KNIGHT_CLASSES.pyro.cost).toBe(50000);
+    expect(KNIGHT_CLASSES.valkyrie.cost).toBe(100000);
+    expect(KNIGHT_CLASSES.titan.cost).toBe(250000);
     expect(KNIGHT_CLASSES.pyro.portrait).toBe("/pyro.jpg");
     expect(KNIGHT_CLASSES.valkyrie.portrait).toBe("/valkyrie.jpg");
     expect(KNIGHT_CLASSES.titan.portrait).toBe("/titan.jpg");
@@ -429,22 +441,28 @@ describe("endgame progression: Overclock (13-20), Class Mastery (1-5), 7-Day Log
     expect(startingHealth(0, "valkyrie")).toBe(100);
     expect(startingHealth(0, "titan")).toBe(180);
 
+    // Day-1 baseline login + early chapter clear without ads/quests cannot unlock Vanguard immediately
+    let dayOne = claimLoginReward(initialSave, false, "2026-12-01");
+    dayOne = completeChapter(dayOne, 1, 200, false, 100, "normal");
+    expect(dayOne.gold).toBeLessThan(KNIGHT_CLASSES.vanguard.cost);
+    expect(unlockOrSelectClass(dayOne, "vanguard")).toBe(dayOne);
+
     // Insufficient gold cannot unlock PYRO
-    const poor = { ...initialSave, gold: 1000 };
+    const poor = { ...initialSave, gold: 40000 };
     expect(unlockOrSelectClass(poor, "pyro")).toBe(poor);
 
-    // Unlock all 3 new characters sequentially
-    let s = { ...initialSave, gold: 10000 };
+    // Unlock all 3 high-tier characters sequentially
+    let s = { ...initialSave, gold: 450000 };
     s = unlockOrSelectClass(s, "pyro");
-    expect(s.gold).toBe(8500);
+    expect(s.gold).toBe(400000);
     expect(s.selectedClass).toBe("pyro");
 
     s = unlockOrSelectClass(s, "valkyrie");
-    expect(s.gold).toBe(6000);
+    expect(s.gold).toBe(300000);
     expect(s.selectedClass).toBe("valkyrie");
 
     s = unlockOrSelectClass(s, "titan");
-    expect(s.gold).toBe(2000);
+    expect(s.gold).toBe(50000);
     expect(s.selectedClass).toBe("titan");
     expect(s.unlockedClasses).toEqual(["sentinel", "pyro", "valkyrie", "titan"]);
 
@@ -600,6 +618,14 @@ describe("v1.1+ architecture: portraits, dynamic registries, save migration & du
     expect(twice).toBe(once);
     const ordered = markStorySeen(once, 1);
     expect(ordered.seenStories).toEqual([1, 5]);
+
+    expect(isChapterCompleted(v1Migrated, 1)).toBe(true);
+    expect(isChapterCompleted(v1Migrated, 6)).toBe(false);
+    expect(shouldShowChapterBriefing(v1Migrated, 1, "campaign")).toBe(false);
+    expect(shouldShowChapterBriefing(v1Migrated, 6, "campaign")).toBe(true);
+    expect(shouldShowChapterBriefing(markStorySeen(v1Migrated, 6), 6, "campaign")).toBe(false);
+    expect(shouldShowChapterBriefing(initialSave, 1, "campaign")).toBe(true);
+    expect(shouldShowChapterBriefing(initialSave, 1, "endless")).toBe(false);
   });
 
   it("provides full EN and TR story briefings, boss names, and Act headers for all 50 chapters", () => {
@@ -615,5 +641,20 @@ describe("v1.1+ architecture: portraits, dynamic registries, save migration & du
         expect(s.finalBossName.length).toBeGreaterThan(2);
       }
     }
+  });
+
+  it("detects Turkish device language on fresh save while keeping English fallback for others", () => {
+    expect(detectDeviceLanguage("tr")).toBe("tr");
+    expect(detectDeviceLanguage("tr-TR")).toBe("tr");
+    expect(detectDeviceLanguage("TR_tr")).toBe("tr");
+    expect(detectDeviceLanguage("en-US")).toBe("en");
+    expect(detectDeviceLanguage("de-DE")).toBe("en");
+    expect(detectDeviceLanguage("")).toBe("en");
+
+    expect(createFreshSave("2026-12-03", detectDeviceLanguage("tr-TR")).language).toBe("tr");
+    expect(createFreshSave("2026-12-03", detectDeviceLanguage("en-US")).language).toBe("en");
+    // Explicit saved language preference is preserved regardless of device language
+    expect(migrateSave({ language: "en" }, "2026-12-03", "tr").language).toBe("en");
+    expect(migrateSave({ gold: 500 }, "2026-12-03", "tr").language).toBe("tr");
   });
 });

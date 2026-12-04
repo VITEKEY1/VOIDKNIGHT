@@ -80,6 +80,7 @@ import {
   claimQuest,
   collectedGold,
   completeChapter,
+  detectDeviceLanguage,
   getActForChapter,
   getBiomeForChapter,
   getChapterConfig,
@@ -95,6 +96,7 @@ import {
   pyroBurnDamageMultiplier,
   pyroBurnDuration,
   recordRunProgress,
+  shouldShowChapterBriefing,
   supplyChestGold,
   syncDailyState,
   titanBlastRadius,
@@ -326,6 +328,8 @@ function Index() {
     const localSnapshot = saveStorage.readLocal();
     if (localSnapshot) {
       applyLoadedSave(localSnapshot);
+    } else {
+      setSave((s) => ({ ...s, language: detectDeviceLanguage() }));
     }
 
     void saveStorage.hydrate().then((hydratedSave) => {
@@ -654,7 +658,7 @@ function Index() {
     soundOn();
     const mode = save.selectedMode;
     const diff = mode === "endless" ? "normal" : save.selectedDifficulty;
-    if (mode === "campaign" && !save.seenStories.includes(browseChapter)) {
+    if (shouldShowChapterBriefing(save, browseChapter, mode)) {
       setActiveChapter(browseChapter);
       setActiveDifficulty(diff);
       setActiveMode(mode);
@@ -994,7 +998,7 @@ function Index() {
                           audio.current?.play("level");
                           setSave((s) => buyMeta(s, key));
                         }}
-                        aria-label={`${t[key]} ${t.levelLabel} ${lvl} — ${isMax ? t.maxLevel : `${cost} ${t.coin}`}`}
+                        aria-label={`${t[key]} ${t.levelLabel} ${lvl} — ${isMax ? t.maxLevel : `${cost.toLocaleString(save.language)} ${t.coin}`}`}
                         title={
                           isOverclock ? `${t.overclockRange}: ${t.overclockBonus[key]}` : undefined
                         }
@@ -1020,7 +1024,7 @@ function Index() {
                               ) : (
                                 <>
                                   <Coins />
-                                  {cost}
+                                  {cost.toLocaleString(save.language)}
                                   <Plus className="ml-1" />
                                 </>
                               )}
@@ -1110,10 +1114,6 @@ function Index() {
                     <Play />
                     {t.beginMission}
                   </Button>
-                  <Button variant="ghost" className="modal-secondary" onClick={confirmBriefing}>
-                    <ChevronsRight />
-                    {t.skipBriefing}
-                  </Button>
                 </section>
               );
             })()}
@@ -1202,7 +1202,7 @@ function Index() {
                 </span>
                 <span className="text-gold">
                   <Coins />
-                  {stats.gold}
+                  {stats.gold.toLocaleString(save.language)}
                 </span>
               </div>
               {stats.supplyNotice && (
@@ -1352,7 +1352,7 @@ function Index() {
                       <div className="quest-head">
                         <strong>{t.quests[quest.id]}</strong>
                         <span className="quest-reward-tag">
-                          <Coins />+{quest.reward}
+                          <Coins />+{quest.reward.toLocaleString(save.language)}
                         </span>
                       </div>
                       <div className="quest-progress-row">
@@ -1442,7 +1442,7 @@ function Index() {
                         {t.dayLabel} {idx + 1}
                       </span>
                       <strong className="login-day-amount">
-                        <Coins />+{amount}
+                        <Coins />+{amount.toLocaleString(save.language)}
                       </strong>
                       {stateLabel ? <span className="login-day-state">{stateLabel}</span> : null}
                     </div>
@@ -1568,7 +1568,7 @@ function Index() {
                         ) : (
                           <span className="quest-reward-tag">
                             <Coins />
-                            {cfg.cost}
+                            {cfg.cost.toLocaleString(save.language)}
                           </span>
                         )}
                       </div>
@@ -1607,7 +1607,7 @@ function Index() {
                                   {t.upgradeMastery} (Lv {mastery}/{MAX_CLASS_MASTERY})
                                 </span>
                                 <Coins />
-                                <span>{nextCost}</span>
+                                <span>{nextCost.toLocaleString(save.language)}</span>
                               </>
                             )}
                           </Button>
@@ -1633,7 +1633,7 @@ function Index() {
                         ) : (
                           <>
                             <Lock className="w-3 h-3 mr-1" />
-                            {t.unlock} ({cfg.cost})
+                            {t.unlock} ({cfg.cost.toLocaleString(save.language)})
                           </>
                         )}
                       </Button>
@@ -2274,7 +2274,9 @@ function Index() {
                 </div>
                 <div>
                   <span className="small-label">{t.earned}</span>
-                  <strong className="result-number gold">{stats.gold * (doubled ? 2 : 1)}</strong>
+                  <strong className="result-number gold">
+                    {(stats.gold * (doubled ? 2 : 1)).toLocaleString(save.language)}
+                  </strong>
                 </div>
               </div>
               <Button
@@ -2324,11 +2326,15 @@ function Index() {
                 </div>
                 <div>
                   <span className="small-label">{t.chapterBonus}</span>
-                  <strong className="result-number gold">+{victoryBonus}</strong>
+                  <strong className="result-number gold">
+                    +{victoryBonus.toLocaleString(save.language)}
+                  </strong>
                 </div>
                 <div>
                   <span className="small-label">{t.earned}</span>
-                  <strong className="result-number gold">{victoryTotalGold}</strong>
+                  <strong className="result-number gold">
+                    {victoryTotalGold.toLocaleString(save.language)}
+                  </strong>
                 </div>
               </div>
               <Button

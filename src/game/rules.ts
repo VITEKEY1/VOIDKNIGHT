@@ -1,5 +1,12 @@
 export type Language = "en" | "tr";
 export type MetaKey = "attack" | "health" | "magnet" | "gold";
+
+export function detectDeviceLanguage(navLanguage?: string): Language {
+  const lang =
+    navLanguage ??
+    (typeof navigator !== "undefined" ? navigator.language || navigator.languages?.[0] : "");
+  return typeof lang === "string" && lang.toLowerCase().startsWith("tr") ? "tr" : "en";
+}
 export type Upgrade =
   | "projectile"
   | "rate"
@@ -32,6 +39,7 @@ export interface ChapterConfig {
   waves: number;
   isActFinal: boolean;
   victoryGold: number;
+  goldDropScale: number;
   hpScale: number;
   speedScale: number;
 }
@@ -98,7 +106,7 @@ export const MAX_META_LEVEL = 20;
 export const BASE_DASH_COOLDOWN = 5;
 export const MAX_CLASS_MASTERY = 5;
 export const CLASS_MASTERY_COSTS = [0, 500, 900, 1500, 2400] as const;
-export const LOGIN_REWARDS = [150, 250, 400, 550, 750, 1000, 2000] as const;
+export const LOGIN_REWARDS = [500, 1000, 1750, 2500, 4000, 6000, 12000] as const;
 
 export function getActForChapter(chapter: ChapterId): BiomeId {
   const clamped = Math.min(TOTAL_CHAPTERS, Math.max(1, Math.floor(chapter || 1)));
@@ -125,7 +133,10 @@ export const CHAPTERS: ChapterConfig[] = Array.from({ length: TOTAL_CHAPTERS }, 
   const isActFinal = isActFinalChapter(id);
   const hpScale = Number((1 + 3.2 * t + 5.3 * Math.pow(t, 1.85)).toFixed(2));
   const speedScale = Number((1 + 0.38 * Math.pow(t, 0.8)).toFixed(2));
-  const victoryGold = 300 + (id - 1) * 45 + (isActFinal ? 250 : 0);
+  const rawVictory =
+    400 + (id - 1) * 120 + Math.pow(t, 1.8) * 10000 + (isActFinal ? act * 1000 : 0);
+  const victoryGold = Math.round(rawVictory / 50) * 50;
+  const goldDropScale = Number((1 + 3.0 * t + 11.0 * Math.pow(t, 1.75)).toFixed(2));
   return {
     id,
     act,
@@ -135,6 +146,7 @@ export const CHAPTERS: ChapterConfig[] = Array.from({ length: TOTAL_CHAPTERS }, 
     waves: getChapterWaves(id),
     isActFinal,
     victoryGold,
+    goldDropScale,
     hpScale,
     speedScale,
   };
@@ -165,7 +177,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
   },
   vanguard: {
     id: "vanguard",
-    cost: 600,
+    cost: 10000,
     hpBonus: 30,
     speedMult: 0.96,
     damageMult: 0.78,
@@ -179,7 +191,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
   },
   spectre: {
     id: "spectre",
-    cost: 1200,
+    cost: 25000,
     hpBonus: -10,
     speedMult: 1.12,
     damageMult: 1.25,
@@ -193,7 +205,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
   },
   pyro: {
     id: "pyro",
-    cost: 1500,
+    cost: 50000,
     hpBonus: 15,
     speedMult: 1.02,
     damageMult: 0.62,
@@ -207,7 +219,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
   },
   valkyrie: {
     id: "valkyrie",
-    cost: 2500,
+    cost: 100000,
     hpBonus: 0,
     speedMult: 1.18,
     damageMult: 1.05,
@@ -221,7 +233,7 @@ export const KNIGHT_CLASSES: Record<KnightClass, ClassConfig> = {
   },
   titan: {
     id: "titan",
-    cost: 4000,
+    cost: 250000,
     hpBonus: 80,
     speedMult: 0.86,
     damageMult: 1.65,
@@ -242,9 +254,9 @@ export function isValidKnightClass(value: unknown): value is KnightClass {
 }
 
 export const DAILY_QUESTS: QuestConfig[] = [
-  { id: "kills", target: 250, reward: 200 },
-  { id: "bosses", target: 2, reward: 300 },
-  { id: "survive", target: 300, reward: 250 },
+  { id: "kills", target: 250, reward: 600 },
+  { id: "bosses", target: 2, reward: 1000 },
+  { id: "survive", target: 300, reward: 800 },
 ];
 
 export function getTodayKey(date = new Date()): string {
@@ -337,7 +349,7 @@ export const initialSave: Save = {
   events: {},
 };
 
-export const CHEST_GOLD = 250;
+export const CHEST_GOLD = 500;
 export const CHEST_COOLDOWN = 300_000;
 export const REVIVE_SECONDS = 5;
 export const AD_SECONDS = 2;
@@ -345,7 +357,18 @@ export const AD_SECONDS = 2;
 export function supplyChestGold(unlockedChapter: ChapterId | number): number {
   const ch = clampChapter(unlockedChapter);
   const act = getActForChapter(ch);
-  return CHEST_GOLD + (act - 1) * 250 + (ch - 1) * 20;
+  return CHEST_GOLD + (act - 1) * 1000 + (ch - 1) * 150;
+}
+
+export function chapterGoldDropMultiplier(
+  chapter: ChapterId,
+  mode: GameMode = "campaign",
+  endlessWave = 1,
+): number {
+  if (mode === "endless") {
+    return Number((1 + Math.min(14, Math.max(0, endlessWave - 1) * 0.45)).toFixed(2));
+  }
+  return getChapterConfig(clampChapter(chapter)).goldDropScale;
 }
 
 export const metaCost = (level: number) =>
@@ -591,6 +614,26 @@ export function markStorySeen(save: Save, chapter: ChapterId): Save {
   };
 }
 
+export function isChapterCompleted(save: Save, chapter: ChapterId): boolean {
+  const clamped = clampChapter(chapter);
+  if (save.completedChapters.includes(clamped)) return true;
+  const clears = save.chapterClears[clamped];
+  return Boolean(clears?.normal || clears?.hard || clears?.nightmare);
+}
+
+export function shouldShowChapterBriefing(
+  save: Save,
+  chapter: ChapterId,
+  mode: GameMode = save.selectedMode,
+): boolean {
+  if (mode !== "campaign") return false;
+  const clamped = clampChapter(chapter);
+  if (clamped > save.unlockedChapter) return false;
+  if (isChapterCompleted(save, clamped)) return false;
+  if (save.seenStories.includes(clamped)) return false;
+  return true;
+}
+
 export function completeChapter(
   save: Save,
   chapter: ChapterId,
@@ -633,10 +676,14 @@ export function buyMeta(save: Save, key: MetaKey): Save {
   return { ...save, gold: save.gold - cost, meta: { ...save.meta, [key]: save.meta[key] + 1 } };
 }
 
-export function createFreshSave(today = getTodayKey()): Save {
+export function createFreshSave(
+  today = getTodayKey(),
+  language: Language = detectDeviceLanguage(),
+): Save {
   return {
     ...initialSave,
     version: SAVE_VERSION,
+    language,
     meta: { ...initialSave.meta },
     completedChapters: [],
     chapterClears: createEmptyClears(),
@@ -697,9 +744,13 @@ function sanitizeEventMap(rawEvents: unknown): Record<string, EventSaveState> {
  * Migrates any legacy (pre-versioned) or partially shaped save payload into the
  * current `SAVE_VERSION` schema without losing player progress.
  */
-export function migrateSave(raw: unknown, today = getTodayKey()): Save {
+export function migrateSave(
+  raw: unknown,
+  today = getTodayKey(),
+  defaultLanguage: Language = detectDeviceLanguage(),
+): Save {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return createFreshSave(today);
+    return createFreshSave(today, defaultLanguage);
   }
 
   const s = raw as Partial<Save> & Record<string, unknown>;
@@ -811,7 +862,7 @@ export function migrateSave(raw: unknown, today = getTodayKey()): Save {
     gold: clean(s.gold),
     best: clean(s.best),
     bestEndlessWave: clean(s.bestEndlessWave),
-    language: s.language === "tr" ? "tr" : "en",
+    language: s.language === "tr" ? "tr" : s.language === "en" ? "en" : defaultLanguage,
     muted: s.muted === true,
     haptics: s.haptics !== false,
     chestAt: clean(s.chestAt),
